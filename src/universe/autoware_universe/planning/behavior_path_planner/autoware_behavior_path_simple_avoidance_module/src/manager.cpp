@@ -44,6 +44,18 @@ void SimpleAvoidanceModuleManager::init(rclcpp::Node * node)
   p.min_shifting_speed = node->declare_parameter<double>(ns + "min_shifting_speed", 1.0);
   p.return_distance_after_object =
     node->declare_parameter<double>(ns + "return_distance_after_object", 3.0);
+  p.enable_opposite_lane_borrowing =
+    node->declare_parameter<bool>(ns + "enable_opposite_lane_borrowing", true);
+  p.return_extension_step = node->declare_parameter<double>(ns + "return_extension_step", 1.0);
+  p.max_return_extension_distance =
+    node->declare_parameter<double>(ns + "max_return_extension_distance", 20.0);
+  p.planning_time_budget_ms = node->declare_parameter<double>(ns + "planning_time_budget_ms", 50.0);
+  if (
+    !std::isfinite(p.return_extension_step) || p.return_extension_step <= 0.0 ||
+    !std::isfinite(p.max_return_extension_distance) || p.max_return_extension_distance < 0.0 ||
+    !std::isfinite(p.planning_time_budget_ms) || p.planning_time_budget_ms <= 0.0) {
+    throw std::invalid_argument("invalid simple avoidance return extension parameters");
+  }
   p.target_lost_time_threshold =
     node->declare_parameter<double>(ns + "target_lost_time_threshold", 1.0);
   p.target_hold_lateral_hysteresis =
@@ -52,10 +64,10 @@ void SimpleAvoidanceModuleManager::init(rclcpp::Node * node)
     0.0, node->declare_parameter<double>(ns + "commitment_distance_before_shift_start", 2.0));
   p.lateral_execution_threshold =
     node->declare_parameter<double>(ns + "lateral_execution_threshold", 0.05);
-  p.lateral_tracking_error_threshold = std::max(
-    0.0, node->declare_parameter<double>(ns + "lateral_tracking_error_threshold", 0.4));
-  p.lateral_tracking_grace_time = std::max(
-    0.0, node->declare_parameter<double>(ns + "lateral_tracking_grace_time", 0.5));
+  p.lateral_tracking_error_threshold =
+    std::max(0.0, node->declare_parameter<double>(ns + "lateral_tracking_error_threshold", 0.4));
+  p.lateral_tracking_grace_time =
+    std::max(0.0, node->declare_parameter<double>(ns + "lateral_tracking_grace_time", 0.5));
   p.road_boundary_margin = node->declare_parameter<double>(ns + "road_boundary_margin", 0.1);
   p.boundary_check_resample_interval =
     std::max(0.05, node->declare_parameter<double>(ns + "boundary_check_resample_interval", 0.3));

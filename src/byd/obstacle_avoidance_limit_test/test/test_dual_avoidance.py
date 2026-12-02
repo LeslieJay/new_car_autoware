@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from dual_avoidance_common import footprint, inside, interpolate, manager_state, rectangle_distance, verdict
+from dual_avoidance_common import fixed_goal_method, straight_lane_clearance, footprint, inside, interpolate, manager_state, rectangle_distance, verdict
 from dual_avoidance_suite import prepare_case
 
 
@@ -35,6 +35,14 @@ class DualAvoidanceTest(unittest.TestCase):
         self.assertEqual(verdict(self.ready(bag_valid=False)),'INCONCLUSIVE')
         self.assertEqual(verdict(self.ready(expected_objects=1,objects_verified=False)),'ENV_INVALID')
 
+    def test_online_case_requires_validator_samples(self):
+        self.assertEqual(verdict(self.ready(record_bag=False, bag_valid=False,
+                                           validator_samples=10)), 'PASS')
+        self.assertEqual(verdict(self.ready(record_bag=False, bag_valid=False,
+                                           validator_samples=0)), 'INCONCLUSIVE')
+        self.assertEqual(verdict(self.ready(record_bag=True, bag_valid=False,
+                                           validator_samples=10)), 'INCONCLUSIVE')
+
     def test_return_required_only_after_opposite_occupancy(self):
         self.assertEqual(verdict(self.ready()),'PASS')
         self.assertEqual(verdict(self.ready(opposite_entered=True,returned=False)),'ANOMALY')
@@ -44,6 +52,28 @@ class DualAvoidanceTest(unittest.TestCase):
         self.assertEqual(verdict(self.ready(arrived=False,stopped_safely=True)),'INCONCLUSIVE')
         self.assertEqual(verdict(self.ready(arrived=False,stopped_safely=True,refusal_evidence=True)),'SAFE_STOP')
         self.assertEqual(verdict(self.ready(arrived=False,released=True,control_ready=True)),'ANOMALY')
+
+    def test_fixed_goal_arrived_or_within_five_centimetres(self):
+        self.assertEqual(fixed_goal_method(True, 0.20, 0.0), 'ARRIVED')
+        self.assertEqual(fixed_goal_method(False, 0.05, 1.0), 'WITHIN_5_CM')
+        self.assertEqual(fixed_goal_method(False, 0.10, 1.0, True, 0.10), 'WITHIN_10_CM')
+        self.assertIsNone(fixed_goal_method(False, 0.1001, 1.0, True, 0.10))
+        self.assertIsNone(fixed_goal_method(False, 0.0501, 1.0))
+        self.assertIsNone(fixed_goal_method(False, 0.04, 0.99))
+        self.assertEqual(verdict(self.ready(arrived=False, terminal_method='WITHIN_5_CM')), 'PASS')
+
+    def test_strict_goal_requires_distance_and_continuous_standstill(self):
+        self.assertIsNone(fixed_goal_method(True, 0.051, 2.0, strict=True))
+        self.assertIsNone(fixed_goal_method(True, 0.04, 0.9, strict=True))
+        self.assertEqual(fixed_goal_method(True, 0.05, 1.0, strict=True), 'WITHIN_5_CM')
+
+    def test_borrow_depth_is_signed_in_route_frame(self):
+        pose = dict(x=0.0, y=0.0, yaw=math.pi)
+        left = footprint(-10, -2, math.pi, 1.0, 0.5, 0.65)
+        right = footprint(-10, 2, math.pi, 1.0, 0.5, 0.65)
+        self.assertAlmostEqual(straight_lane_clearance(left, pose, 4.5)['left'], 0.4)
+        self.assertAlmostEqual(straight_lane_clearance(right, pose, 4.5)['right'], 0.4)
+        self.assertEqual(straight_lane_clearance(left, pose, 4.5)['right'], 0.0)
 
     def test_rotated_body_distance(self):
         a=footprint(0,0,math.pi/4,1,1,0.5)

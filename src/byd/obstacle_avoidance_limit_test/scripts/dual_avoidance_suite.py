@@ -30,10 +30,10 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def stop_process(process):
+def stop_process(process, interrupt_timeout=15):
     if process is None or process.poll() is not None:
         return
-    for sig, timeout in ((signal.SIGINT,15),(signal.SIGTERM,5),(signal.SIGKILL,5)):
+    for sig, timeout in ((signal.SIGINT,interrupt_timeout),(signal.SIGTERM,5),(signal.SIGKILL,5)):
         try:
             os.killpg(process.pid,sig)
             process.wait(timeout=timeout)
@@ -46,6 +46,11 @@ def stop_process(process):
 
 def prepare_case(config, case, map_data):
     case = dict(case)
+    case.setdefault('record_bag', config.get('record_bag', True))
+    case.setdefault('goal_tolerance_m', config.get('goal_tolerance_m', 0.05))
+    case.setdefault('reference_profile', config.get('reference_profile', 'default'))
+    case.setdefault('strict_goal', config.get('strict_goal', False))
+    case.setdefault('enable_opposite_lane_borrowing', True)
     if case.get('applicability') == 'unsupported':
         return dict(case, skip=case['reason'])
     if case.get('requires') == 'same_direction':
@@ -98,7 +103,16 @@ def prepare_case(config, case, map_data):
 
 
 def expand_cases(config, selected, sweep, start=0.0, stop=2.0):
-    cases = config['cases']
+    cases = list(config['cases'])
+    if config.get('width_scan'):
+        for side, lateral in [('left', -0.4), ('right', 0.4)]:
+            for width in config['width_scan']:
+                cases.append(dict(
+                    name=f'{side}_{width:.1f}', width=width, length=2.0, distance=37.0,
+                    lateral=lateral, scan_side=side,
+                    expected_side=side if width >= 2.9 else 'none',
+                    enable_opposite_lane_borrowing=False,
+                ))
     if selected:
         names = set(selected.split(','))
         unknown = names-{c['name'] for c in cases}
@@ -125,6 +139,13 @@ def report(out):
                          distance=entry['case'].get('distance'),injection_speed=value.get('actual_injection_speed'),
                          approved=','.join(value.get('executed_modules',[])),
                          arrived=value.get('arrived'),min_clearance=value.get('min_clearance'),
+                         terminal_method=value.get('terminal_method'),
+                         goal_error_m=value.get('final_goal_error_m'),
+                         scan_side=entry['case'].get('scan_side'), width_m=entry['case'].get('width'),
+                         expected_side=entry['case'].get('expected_side'),
+                         planned_peak_shift_m=value.get('planned_peak_shift_m'),
+                         planned_crossing_m=(value.get('planned_crossing_m') or {}).get(entry['case'].get('scan_side')),
+                         actual_crossing_m=(value.get('actual_crossing_m') or {}).get(entry['case'].get('scan_side')),
                          process_failures=','.join(f"{f['process']}:{f['exit_code']}" for f in value.get('process_failures',[])),
                          reason='; '.join(value.get('environment_errors',[])),
                          evidence=str(path.relative_to(out))))
@@ -139,7 +160,7 @@ def report(out):
         '本报告只依据已完成用例；PENDING 不代表测试通过。候选路径、RTC 请求和 approved RUNNING 分别统计。',
         '',f"地图：`{manifest['map']['path']}`；SHA256：`{manifest['map']['sha256']}`。",'',
         '批次状态：`'+state['phase']+'`；'+state.get('message',''),'',
-        'A=仅 static；B=仅 avoidance_by_lane_change；C=双开。保留其他模块和安全停车功能。','',
+        'A=仅 static；B=仅 avoidance_by_lane_change；C=双开；D=仅 Simple Avoidance。保留其他模块和安全停车功能。','',
         '结果统计：'+', '.join(f'{k}={v}' for k,v in sorted(counts.items())), '',
         'PASS=完整到达且有安全证据；SAFE_STOP=安全停车且有拒绝/停车原因，不能等同于已验证恢复；',
         'INCONCLUSIVE=证据不足或未完成；ENV_INVALID=环境/输入无效；ANOMALY=安全失败或解除限制后未恢复。','',
@@ -161,6 +182,25 @@ def report(out):
             if any(len(s)>1 for s in signatures):
                 comparison+='；重复结果不一致，需复现'
         lines.append('| '+' | '.join([scenario,*cells,comparison])+' |')
+    if manifest['config'].get('width_scan'):
+        lines += ['', '## 宽度扫描', '',
+                  '| 侧别 | 已通过档位 | 渐进跨线验收 |', '|---|---|---|']
+        expected = set(manifest['config']['width_scan'])
+        for side in ('left','right'):
+            side_rows = [r for r in rows if r['scan_side']==side]
+            passed = {r['width_m'] for r in side_rows if r['result']=='PASS'}
+            depths = [max(r['planned_crossing_m'] for r in side_rows
+                          if r['result']=='PASS' and r['width_m']==width)
+                      for width in sorted(passed)]
+            monotonic = all(after >= before-0.05 for before, after in zip(depths, depths[1:]))
+            borrowed = [d for d in depths if d>0.01]
+            if passed!=expected or any(r['result']!='PASS' for r in side_rows):
+                check='覆盖未齐或存在非 PASS'
+            elif monotonic and len(borrowed)>=3 and borrowed[-1]-borrowed[0]>=0.15:
+                check='PASS'
+            else:
+                check='FAIL'
+            lines.append(f'| {side} | {sorted(passed)} | {check} |')
     lines += ['', '## 覆盖缺口','']
     for case in manifest['skipped']:
         lines.append(f"- {case['name']}: {case['skip']}")
@@ -215,8 +255,8 @@ def main():
         parser.error('domain must be between 1 and 232')
     groups = args.groups.split(',') if args.groups else config['groups']
     repeats = args.repeats if args.repeats is not None else config['repeats']
-    if any(g not in ('A','B','C') for g in groups) or repeats<1 or args.environment_retries<0:
-        parser.error('groups must be A,B,C and repeats must be positive')
+    if any(g not in ('A','B','C','D') for g in groups) or repeats<1 or args.environment_retries<0:
+        parser.error('groups must be A,B,C,D and repeats must be positive')
     out.mkdir(parents=True,exist_ok=True)
     if (out/'manifest.json').exists() and not args.resume:
         parser.error('output exists; use --resume or choose another output')
@@ -227,6 +267,10 @@ def main():
         if file_hash(manifest['map']['path']) != manifest['map']['sha256']:
             raise RuntimeError('Map changed since manifest; start a new suite')
     else:
+        if config.get('synthetic_three_lane'):
+            from simple_avoidance_scan_map import create_three_lane_map
+            fixture = create_three_lane_map(out/'synthetic_map')
+            config.update(map_dir=str(fixture.parent), map_file=fixture.name)
         map_data = load_map(Path(config['map_dir'])/config['map_file'])
         write_json(out/'map_inventory.json',map_data)
         projector = yaml.safe_load((Path(config['map_dir'])/'map_projector_info.yaml').read_text())
@@ -256,9 +300,10 @@ def main():
         from ament_index_python.packages import get_package_share_directory
         launch_share=Path(get_package_share_directory('autoware_launch'))
         artifacts=list((launch_share/'config').rglob('*.yaml'))+list((launch_share/'launch').rglob('*.xml'))
-        artifacts += [Path(manifest['map']['path']),Path(config['map_dir'])/'map_projector_info.yaml']
+        artifacts += [Path(manifest['map']['path']),Path(config['map_dir'])/'map_projector_info.yaml', Path(config['map_dir'])/'pointcloud_map.pcd']
         for package in ('autoware_behavior_path_avoidance_by_lane_change_module',
-                        'autoware_behavior_path_static_obstacle_avoidance_module','autoware_behavior_path_planner'):
+                        'autoware_behavior_path_static_obstacle_avoidance_module',
+                        'autoware_behavior_path_simple_avoidance_module','autoware_behavior_path_planner'):
             artifacts += list((ROOT/'install'/package/'lib').glob('*.so'))
         write_json(artifact_path,{str(p):file_hash(p) for p in artifacts})
     artifact_hashes=json.loads(artifact_path.read_text())
@@ -325,9 +370,18 @@ def main():
                 f"map_path:={config['map_dir']}",f"lanelet2_map_file:={config['map_file']}",
                 'pointcloud_map_file:=pointcloud_map.pcd',f"vehicle_model:={config['vehicle_model']}",
                 f"sensor_model:={config['sensor_model']}",'launch_didrive_perception:=false',
-                'scenario_simulation:=false','rviz:=false','initial_engage_state:=true',
+                'scenario_simulation:=false','perception/enable_detection_failure:=false',
+                'rviz:=false','initial_engage_state:=true',
+            ] + (['planning_module_preset:='+(
+                'default' if case.get('strict_goal') and case['enable_opposite_lane_borrowing'] else
+                'simple_avoidance_acceptance' if case['enable_opposite_lane_borrowing']
+                else 'simple_avoidance_same_direction_acceptance')] if entry['group']=='D' else [
                 f"launch_static_obstacle_avoidance:={'false' if entry['group']=='B' else 'true'}",
-                f"launch_avoidance_by_lane_change_module:={'false' if entry['group']=='A' else 'true'}"]
+                f"launch_avoidance_by_lane_change_module:={'false' if entry['group']=='A' else 'true'}"])
+            if entry['group']=='B' and 'inject_station' in case:
+                command.append('launch_simple_avoidance:=false')
+            if entry['group']=='B' and config.get('reference_profile'):
+                command.append('avoidance_by_lane_change_profile:=' + config['reference_profile'])
             write_json(directory/'launch.json',dict(command=command,domain=domain,
                 rmw_implementation=args.rmw,
                 cyclone_profile=env.get('CYCLONEDDS_URI'),

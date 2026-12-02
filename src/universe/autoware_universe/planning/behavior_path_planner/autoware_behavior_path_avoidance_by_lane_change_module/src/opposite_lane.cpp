@@ -323,7 +323,7 @@ void OppositeLaneBorrowing::updateObjectHistory()
 {
   const auto & p = parameters_->opposite_lane;
   if (!p.campus_agv || !data_->dynamic_object) return;
-  const double static_speed_threshold = std::min(p.static_speed_threshold, 0.1);
+  const double static_speed_threshold = p.static_speed_threshold;
   const double now = rclcpp::Time(data_->dynamic_object->header.stamp).seconds();
   if (now < last_object_stamp_) object_tracks_.clear();
   last_object_stamp_ = now;
@@ -1375,7 +1375,7 @@ std::optional<OppositeLaneBorrowing::ReturnConstraint> OppositeLaneBorrowing::re
       const auto motion = objectMotionBound(object, !p.campus_agv);
       const bool extendible =
         in_source && motion &&
-        *motion <= (p.campus_agv ? std::min(p.static_speed_threshold, 0.1) : 0.1) &&
+        *motion <= p.static_speed_threshold &&
         (!p.campus_agv || isStaticObject(object));
       const ReturnConstraint constraint{
         autoware_utils_uuid::to_hex_string(object.object_id), reason,
@@ -1547,7 +1547,7 @@ bool OppositeLaneBorrowing::extendReturn()
   // Campus extensions require both observed stationarity and a current motion bound.
   const auto motion = obstacle == data_->dynamic_object->objects.end()
     ? std::optional<double>{} : objectMotionBound(*obstacle, !p.campus_agv);
-  if (!motion || *motion > (p.campus_agv ? std::min(p.static_speed_threshold, 0.1) : 0.1) ||
+  if (!motion || *motion > p.static_speed_threshold ||
       (p.campus_agv && !isStaticObject(*obstacle))) {
     reason_ = saved_reason + ":secondary_object_not_static";
     return false;

@@ -2,6 +2,13 @@
 /**:
   ros__parameters:
     avoidance:
+      executing_path_recovery:
+        enable: true
+        max_return_extension_distance: 20.0 # [m] relative to the original return endpoint
+        return_extension_step: 1.0 # [m]
+        lateral_search_step: 0.1 # [m], same side only; existing shift limits still apply
+        max_planning_time_ms: 50.0
+        data_timeout: 0.5 # [s]
       resample_interval_for_planning: 0.3               # [m] FOR DEVELOPER
       resample_interval_for_output: 4.0                 # [m] FOR DEVELOPER
 
@@ -74,7 +81,7 @@
           envelope_buffer_margin: 0.1
           th_error_eclipse_long_radius : 0.6
         bicycle:
-          th_moving_speed: 0.28
+          th_moving_speed: 0.4
           th_moving_time: 1.0
           longitudinal_margin: 0.6
           lateral_margin:
@@ -85,7 +92,7 @@
           envelope_buffer_margin: 0.5
           th_error_eclipse_long_radius : 0.6
         motorcycle:
-          th_moving_speed: 1.0
+          th_moving_speed: 0.4
           th_moving_time: 1.0
           longitudinal_margin: 0.6
           lateral_margin:
@@ -96,7 +103,7 @@
           envelope_buffer_margin: 0.5
           th_error_eclipse_long_radius : 0.6
         pedestrian:
-          th_moving_speed: 0.28
+          th_moving_speed: 0.4
           th_moving_time: 1.0
           longitudinal_margin: 0.6
           lateral_margin:

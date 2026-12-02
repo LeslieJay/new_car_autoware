@@ -6,14 +6,38 @@
 
 Simple Avoidance 是 BYD 为**封闭道路低速 AGV** 场景定制的精简绕障模块。它保留 Autoware behavior path planner 的核心能力——基于 `PathShifter` 生成横向偏移路径——但去掉了原版模块中大量面向开放道路、多目标、人机协同的复杂逻辑。
 
-**当前默认配置**（`default_preset.yaml`）已启用 Simple Avoidance、关闭 Static Avoidance：
+当前默认 preset 启用 Static Avoidance 和 Avoidance by Lane Change。回归时选用
+`simple_avoidance_acceptance` preset，独立启用 Simple Avoidance，并为无挂车车型打开对向借道。
 
-```yaml
-launch_static_obstacle_avoidance: "false"
-launch_simple_avoidance: "true"
+已承诺机动保持阶段和借道侧。整车通过后继续回正，目标未通过且跟踪不确定时沿承诺路径制动。
+原车道回正段出现后续静态目标时，可在原回正终点之后最多延长 20 m，优先保持出绕和偏移段。
+已开始回正时，从实测位置和航向接续，保持当前横向偏移或接回原借道偏移，再于越过障碍后回正。候选检查覆盖回正后净空，短接续段按曲率限制速度，并保留发布时的接续采样点。跟踪偏差超过接续容差时，按实测位姿检查当前外廓和前向扫掠空间。达到模块跟踪误差上限、外廓或前向扫掠检查失败时沿用安全停车。
+找不到可行路径时保留机动并请求停车，条件解除后再次检查。
+
+在工作区根目录运行独立 ROS domain 仿真：
+
+```bash
+src/byd/obstacle_avoidance_limit_test/run_dual_avoidance_test.sh \
+  --config src/byd/obstacle_avoidance_limit_test/config/simple_avoidance_acceptance.yaml \
+  --cases empty,borrow,delay_before_return --repeats 1
 ```
 
-两个模块**不应同时启用**，它们都占用 slot2 中的绕障位，功能重叠。
+用例使用 hy_1031 906/907 路段、BYD 无挂车仿真车型和独立运行目录。成功条件包括实际
+approved + RUNNING、整车回归、完整到达和速度绝对值不超过 2 m/s。带挂车仍走既有规划分支。
+
+左右同向宽度扫描使用独立生成的三车道地图，支持在原车道可行时保留原走廊，
+短过渡的车头扫掠触线时，先尝试在原车道内拉长过渡。仍放不下时，按所需偏移量借用一侧合法邻道。
+测试入口会保存地图、每档障碍物参数、
+已执行行为路径、实测车身跨线深度和终点误差。
+
+```bash
+src/byd/obstacle_avoidance_limit_test/run_dual_avoidance_test.sh \
+  --config src/byd/obstacle_avoidance_limit_test/config/simple_avoidance_width_scan.yaml
+```
+
+地图生成依赖 Python `pyproj`。扫描两侧各 1.0、2.0、2.9、3.2、3.6 m，
+仿真用 BYD 无挂车车型和 1 m/s 设定速度。障碍用例要求模块获批执行、整车通过并回归。
+终点认可路由 ARRIVED，或在目标 5 cm 内以不超过 0.02 m/s 的速度保持至少 1 秒。
 
 ---
 
@@ -21,16 +45,16 @@ launch_simple_avoidance: "true"
 
 | 维度 | Static Avoidance（原版） | Simple Avoidance（本模块） |
 |------|--------------------------|----------------------------|
-| 代码规模 | ~8000 行（scene + utils + shift_line_generator + debug） | ~600 行（scene + utils + manager） |
+| 代码规模 | ~8000 行（scene + utils + shift_line_generator + debug） | 以 PathShifter 为核心，含挂车几何与回正恢复 |
 | 参数数量 | 300+ 项（按对象类型、策略分组） | 少量核心参数与拖车参数 |
 | 目标处理 | 多目标，复杂过滤链 | **单活动目标，锁定最近有效目标，可绕性后判定** |
 | 对象类型 | 按 PEDESTRIAN / CAR / TRUCK 等分别配置 | 不区分类型，统一处理 |
 | 偏移线生成 | AvoidOutline → merge/trim/combine 多阶段 | 直接生成 avoid + return，两者与已注册线冲突合成 |
 | RTC 审批 | 支持左右侧 RTC，ambiguous 车辆需人工批准 | **无 RTC**，`isExecutionReady()` 恒为 true |
-| 安全检查 | 相邻车道来车、对向车、hysteresis | 借用侧同向邻道的当前占用和候选 footprint 碰撞检查 |
+| 安全检查 | 相邻车道来车、对向车、hysteresis | 借用走廊占用、对象与车身扫掠碰撞、道路边界检查 |
 | 速度规划 | insertPrepareVelocity / insertWaitPoint / insertStopPoint 等 | 正常绕障不改速度；承诺前仅对障碍物相关且制动可行的失败插入停车点 |
 | 状态机 | avoid / yield / stop / wait-and-see | IDLE / CANDIDATE / COMMITTED / RETURNING |
-| 不可行时行为 | 插入等待点或停车点 | 条件停车，否则复用仍有效的连续路径或透传上游路径 |
+| 不可行时行为 | 插入等待点或停车点 | 承诺前按失败原因处理，承诺后沿现有连续几何制动并保持状态 |
 | 感知丢失补偿 | 有（compensateLostTargetObjects） | 锁定目标短时保持；回正期间仍刷新并接管后续目标 |
 | 适用场景 | 开放道路、多类型障碍物、需人机协同 | 封闭道路、低速 AGV、环境可预期 |
 
@@ -125,17 +149,12 @@ getAvoidMargin() → overhang_dist ± margin → max_left/right_shift_length 截
 **本模块** `calcShiftLength()`：
 
 ```cpp
-required_clearance = |lateral_offset| + object_half_width + ego_half_width + lateral_margin
-shift_length = -required_clearance  // 障碍物在右侧
-            或 +required_clearance  // 障碍物在左侧
+right_shift = min(0, obstacle_min_lateral - ego_half_width - lateral_margin)
+left_shift  = max(0, obstacle_max_lateral + ego_half_width + lateral_margin)
 ```
 
-超出 `max_shift_length` 时判定为 `NO_ROOM`。
-
-**为什么这样改：**
-
-- AGV 车道宽度固定、路肩余量可预期，用固定 lateral_margin 比动态 margin 更易调参
-- 原版 `getAvoidMargin()` 的 `min(soft_lateral_distance_limit, max_avoid_margin)` 会限制偏移上限，在需要更大偏移时反而绕不过去
+横向左为正。计算使用障碍物外形投影，每侧取满足净距的最小偏移量。超出
+`max_shift_length` 则丢弃该侧候选。优先使用不越原车道的候选，再比较借道候选。
 
 ### 4.3 偏移线生成：去掉 ShiftLineGenerator 多阶段处理
 
@@ -153,7 +172,7 @@ shift_length = -required_clearance  // 障碍物在右侧
 | 线段 | 起点纵向 | 终点纵向 | 偏移变化 |
 |------|----------|----------|----------|
 | avoid | ego + dist_to_avoid_start（障碍物前缘前的要求距离） | avoid_start + transition_distance | 当前偏移 → shift_length |
-| return | 障碍物后沿 + return_distance_after_object | return_start + jerk距离 | shift_length → 0 |
+| return | 障碍物后沿 + 车尾偏置 + return_distance_after_object | return_start + jerk距离 | shift_length → 0 |
 
 **为什么这样改：**
 
@@ -170,12 +189,9 @@ shift_length = -required_clearance  // 障碍物在右侧
 - 目标一旦锁定，优先按 UUID 刷新
 - shifted path 导致 overlap 短暂变成 no-overlap 时，目标最多保持 `target_lost_time_threshold`
 - 已锁定目标使用 `target_hold_lateral_hysteresis`，避免阈值附近反复进入/退出
-- 目标通过或保持超时后，会在同一周期释放旧目标并选择下一个可行目标；车辆尚未回正时不会
-  因 `RETURNING` 状态跳过刷新
-- 新目标的 avoid/return shift line 与当前已注册线按起点和终点偏移冲突规则合成，保留已执行
-  前缀并替换被覆盖的未来回正线
-- `COMMITTED/RETURNING` 阶段即使目标保持超时，也继续用已承诺的 `PathShifter` 状态生成路径；
-  shift line 清空后仍以正确的 `base_offset` 跟随滚动后的上游参考路径，直到完成回正
+- 目标已通过时释放目标引用，保留继续回正的机动；未通过且保持超时则请求停车
+- 新静态目标挡住回正走廊时，保留已承诺的偏移并搜索可行的延后回正段
+- 找到的回正段先经当前对象和道路边界校验，再替换执行计划
 - 只有没有有效目标、shift line 清空、base offset/ego shift/实际偏移都小于
   `lateral_execution_threshold`，并连续满足 `completion_stable_count` 周期后，模块才允许 SUCCESS
 
@@ -184,7 +200,7 @@ shift_length = -required_clearance  // 障碍物在右侧
 候选路径在第一条 shift line 起点前 `commitment_distance_before_shift_start` 米进入
 `COMMITTED`。承诺距离使用自车到 shift line 起点的连续弧长计算，不依赖离散的 ego index。
 进入 `COMMITTED` 后，如果重新计算出的目标距离已经不足以生成新的侧移线，只要上一周期路径
-仍连续且道路边界有效，就继续上一条已承诺路径；旧路径失效时透传上游路径，不再新插停车点。
+仍连续且通过当前对象和道路边界校验，就继续已承诺路径；校验失败则沿连续几何制动。
 
 ### 4.5 可行性检查：只保留纵向 jerk 约束
 
@@ -208,7 +224,7 @@ dist_to_obstacle  = target.longitudinal - object_half_length
 ```
 
 目标识别与可绕性检查解耦；最近有效目标即使暂时不可绕也会保持为活动目标。已进入
-`COMMITTED/RETURNING` 的目标仍按原生命周期继续执行，且不再主动插入停车点。
+已承诺机动会保留路径并复查环境。路径不可执行时请求制动。
 
 **为什么这样改：**
 
@@ -251,16 +267,14 @@ dist_to_obstacle  = target.longitudinal - object_half_length
 
 **本模块：**
 
-- 只检查绕障方向的正常同向邻道，不使用路肩、对向车道或另一侧车道
-- 静止和运动对象都视为邻道占用；候选车辆 footprint 与当前对象 polygon 相交也会拒绝候选
-- 承诺前仅在目标有效、失败与障碍物相关、停车点在车前且 jerk/减速度制动可行（或已低速）时停车
-- 地图/边界缺失、纯生成异常、超时、目标关联不确定以及已进入横移/回正时不主动停车
-- 不停车时依次选用仍连续且边界有效的上一条绕障路径、上游路径、参考路径
+- 默认支持原车道和同向邻道；专用 preset 可打开无挂车对向借道，要求共享虚线和连续走廊
+- 对向走廊当前被占用，或有运动对象的预测进入该走廊时，请求停车
+- 承诺后的普通续用和延后回正都复查道路与障碍物，检查失败时保留机动并请求制动
 
 **为什么这样改：**
 
 - 原版 yield/stop 与下游 `obstacle_stop` 叠加，难以区分停车原因
-- 本模块只做保守当前占用检查，不引入 RSS、RTC 或完整换道状态机
+- 本模块采用简化几何和走廊占用检查，不引入 RSS、RTC 或完整换道状态机
 
 ### 4.8 正常绕障不修改路径速度
 
@@ -445,10 +459,5 @@ autoware_behavior_path_simple_avoidance_module/
 
 ## 9. 总结
 
-Simple Avoidance 不是对 Static Avoidance 的功能增强，而是面向**封闭道路低速 AGV** 的**有意简化**：
-
-- **去掉**了导致仿真/调试频繁卡住的多目标过滤、RTC 审批、安全检查、状态机、速度插入
-- **保留**了 PathShifter 横向偏移路径生成的核心能力
-- **用** 14 个参数和 ~600 行代码换取可预测、易调试的绕障行为
-
-如果后续场景扩展到开放道路或多障碍物，应切回 `autoware_behavior_path_static_obstacle_avoidance_module`，并参考其 `README.md`、`notes.md`、`troubleshooting_zh.md` 进行调参。
+Simple Avoidance 面向封闭道路低速 AGV，通过 PathShifter 实现最小可行侧移、承诺路径保持和延后回正。
+走廊占用、路界和扫掠外廓检查同时适用于候选和承诺路径。

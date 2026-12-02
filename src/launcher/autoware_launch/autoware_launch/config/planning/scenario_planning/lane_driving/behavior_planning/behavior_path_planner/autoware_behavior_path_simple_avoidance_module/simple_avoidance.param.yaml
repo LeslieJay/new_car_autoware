@@ -74,7 +74,11 @@
       # [m] 自车越过障碍物后，继续保持侧移并延后开始回正的距离。
       # 回正起点位于“目标中心纵向位置 + 目标半长 + 此距离”。调大可确保车尾充分
       # 越过障碍物后再回正，但会更久占用侧向空间；调小可能导致回正过早。
-      return_distance_after_object: 5.0
+      return_distance_after_object: 1.4
+      enable_opposite_lane_borrowing: true
+      return_extension_step: 1.0
+      max_return_extension_distance: 20.0
+      planning_time_budget_ms: 50.0
 
       # [s] 已锁定目标暂时未被感知到时，在尚未 committed 前继续保持该目标的最长时间。
       # committed/returning 状态下，目标丢失不会单独释放绕障状态；直到横移、越过目标

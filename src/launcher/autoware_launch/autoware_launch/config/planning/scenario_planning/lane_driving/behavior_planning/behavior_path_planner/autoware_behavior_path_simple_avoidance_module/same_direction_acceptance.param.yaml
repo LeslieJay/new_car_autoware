@@ -1,0 +1,5 @@
+/**:
+  ros__parameters:
+    simple_avoidance:
+      enable_opposite_lane_borrowing: false
+      enable_simultaneous_execution_as_approved_module: false

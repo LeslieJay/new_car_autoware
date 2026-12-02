@@ -63,7 +63,22 @@ boost::optional<autoware::shape_estimation::ReferenceYawInfo> getReferenceYawInf
   const bool is_vehicle =
     Label::CAR == label || Label::TRUCK == label || Label::BUS == label || Label::TRAILER == label;
   if (is_vehicle) {
-    return autoware::shape_estimation::ReferenceYawInfo{yaw, autoware_utils::deg2rad(30)};
+    // return autoware::shape_estimation::ReferenceYawInfo{yaw, autoware_utils::deg2rad(30)};
+    // const float angle_range = (label == Label::TRAILER || label == Label::TRUCK)
+    //                             ? autoware_utils::deg2rad(15)
+    //                             : autoware_utils::deg2rad(30);
+    // 原严格约束3度（已注释保留供回溯）：
+    // 针对长车身（挂车/卡车）严格约束航向搜索角为3度，防止因轮拱/反光杂点在2D L-shape准则中产生5°~6°倾斜
+    // const float angle_range = (label == Label::TRAILER || label == Label::TRUCK)
+    //                             ? autoware_utils::deg2rad(3)
+    //                             : autoware_utils::deg2rad(30);
+    // 针对长车身（挂车/卡车）设置航向搜索角为15度：
+    // 既严格小于45度以彻底杜绝90度长宽跳变与翻转，
+    // 又给予L-Shape充足的搜索空间纠正初始远距离检测带来的5°~8°航向误差，杜绝航向死锁与缓慢收敛
+    const float angle_range = (label == Label::TRAILER || label == Label::TRUCK)
+                                ? autoware_utils::deg2rad(15)
+                                : autoware_utils::deg2rad(30);
+    return autoware::shape_estimation::ReferenceYawInfo{yaw, angle_range};
   } else {
     return boost::none;
   }
@@ -75,8 +90,22 @@ boost::optional<autoware::shape_estimation::ReferenceShapeSizeInfo> getReference
   const bool is_vehicle =
     Label::CAR == label || Label::TRUCK == label || Label::BUS == label || Label::TRAILER == label;
   if (is_vehicle) {
+    // return autoware::shape_estimation::ReferenceShapeSizeInfo{
+    //   shape, autoware::shape_estimation::ReferenceShapeSizeInfo::Mode::Min};
+    // 原严格约束2.6m（已注释保留）：
+    // 约束商用大型车辆的参考宽度为标准法规宽度（2.4m~2.6m），防止早期粗大聚类使Mode::Min宽度永久膨胀至3.8m+并向自车侧拉偏框中心
+    // auto ref_shape = shape;
+    // if (label == Label::TRAILER || label == Label::TRUCK || label == Label::BUS) {
+    //   ref_shape.dimensions.y = std::clamp(ref_shape.dimensions.y, 2.4, 2.6);
+    // }
+    auto ref_shape = shape;
+    if (label == Label::TRAILER || label == Label::TRUCK || label == Label::BUS) {
+      // 放宽参考宽度上限至 3.2m，与近车侧边缘贴齐（方案A）配合，
+      // 使半挂车折角牵引车头及车身点云在远离自车侧能被 3D Box 100% 完整包裹
+      ref_shape.dimensions.y = std::clamp(ref_shape.dimensions.y, 2.4, 3.2);
+    }
     return autoware::shape_estimation::ReferenceShapeSizeInfo{
-      shape, autoware::shape_estimation::ReferenceShapeSizeInfo::Mode::Min};
+      ref_shape, autoware::shape_estimation::ReferenceShapeSizeInfo::Mode::Min};
   } else {
     return boost::none;
   }
@@ -131,7 +160,8 @@ void DetectionByTracker::setMaxSearchRange()
   max_search_distance_for_merger_[Label::CAR] = 5.0;
   max_search_distance_for_merger_[Label::TRUCK] = 8.0;
   max_search_distance_for_merger_[Label::BUS] = 8.0;
-  max_search_distance_for_merger_[Label::TRAILER] = 10.0;
+  // max_search_distance_for_merger_[Label::TRAILER] = 10.0;
+  max_search_distance_for_merger_[Label::TRAILER] = 16.0;
   max_search_distance_for_merger_[Label::MOTORCYCLE] = 2.0;
   max_search_distance_for_merger_[Label::BICYCLE] = 1.0;
   max_search_distance_for_merger_[Label::PEDESTRIAN] = 1.0;
@@ -141,7 +171,8 @@ void DetectionByTracker::setMaxSearchRange()
   max_search_distance_for_divider_[Label::CAR] = 6.0;
   max_search_distance_for_divider_[Label::TRUCK] = 9.0;
   max_search_distance_for_divider_[Label::BUS] = 9.0;
-  max_search_distance_for_divider_[Label::TRAILER] = 11.0;
+  // max_search_distance_for_divider_[Label::TRAILER] = 11.0;
+  max_search_distance_for_divider_[Label::TRAILER] = 17.0;
   max_search_distance_for_divider_[Label::MOTORCYCLE] = 3.0;
   max_search_distance_for_divider_[Label::BICYCLE] = 2.0;
   max_search_distance_for_divider_[Label::PEDESTRIAN] = 2.0;
@@ -339,6 +370,9 @@ float DetectionByTracker::optimizeUnderSegmentedObject(
 
   // build output
   highest_iou_object.object.classification = target_object.classification;
+  // Mark orientation as valid (L-shape fitted) so Tracker EKF can use it to update yaw
+  highest_iou_object.object.kinematics.orientation_availability =
+    autoware_perception_msgs::msg::DetectedObjectKinematics::SIGN_UNKNOWN;
   highest_iou_object.object.existence_probability =
     autoware::object_recognition_utils::get2dIoU(target_object, highest_iou_object.object);
 
@@ -411,6 +445,9 @@ void DetectionByTracker::mergeOverSegmentedObjects(
 
     feature_object.object.existence_probability =
       autoware::object_recognition_utils::get2dIoU(tracked_object, feature_object.object);
+    // Mark orientation as valid (L-shape fitted) so Tracker EKF can use it to update yaw
+    feature_object.object.kinematics.orientation_availability =
+      autoware_perception_msgs::msg::DetectedObjectKinematics::SIGN_UNKNOWN;
     setClusterInObjectWithFeature(in_cluster_objects.header, pcl_merged_cluster, feature_object);
     out_objects.feature_objects.push_back(feature_object);
   }

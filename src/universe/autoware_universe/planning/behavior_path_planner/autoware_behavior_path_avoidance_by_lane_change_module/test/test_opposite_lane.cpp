@@ -1268,16 +1268,34 @@ TEST_F(OppositeLaneTest, CampusSecondaryRequiresObservedStationarity)
   EXPECT_TRUE(OppositeLaneBorrowingTestPeer::extendReturn(*planner)) << planner->reason();
 }
 
+TEST_F(OppositeLaneTest, CampusStationarySpeedThresholdBoundary)
+{
+  parameters->opposite_lane.campus_agv = true;
+  parameters->opposite_lane.static_speed_threshold = 0.4;
+  parameters->opposite_lane.static_observation_time = 0.5;
+  for (const double speed : {0.39, 0.4, 0.41}) {
+    OppositeLaneBorrowingTestPeer::clearObjectHistory(*planner);
+    objects->objects = {obstacle(20.0, 0.0)};
+    objects->objects.front().kinematics.initial_twist_with_covariance.twist.linear.x = speed;
+    for (const double elapsed : {0.0, 0.25, 0.5}) {
+      objects->header.stamp = rclcpp::Time(static_cast<int64_t>((100.0 + elapsed) * 1e9));
+      OppositeLaneBorrowingTestPeer::observe(*planner);
+    }
+    EXPECT_EQ(OppositeLaneBorrowingTestPeer::stationary(*planner, objects->objects.front()),
+      speed <= 0.4) << "speed=" << speed;
+  }
+}
+
 TEST_F(OppositeLaneTest, CampusPositionMotionWithZeroReportedSpeedIsNotStationary)
 {
   parameters->opposite_lane.campus_agv = true;
-  parameters->opposite_lane.static_speed_threshold = 1.0;
+  parameters->opposite_lane.static_speed_threshold = 0.4;
   parameters->opposite_lane.static_observation_time = 0.5;
   objects->objects = {obstacle(20.0, 0.0)};
   for (const double elapsed : {0.0, 0.2, 0.4, 0.6}) {
     objects->header.stamp = rclcpp::Time(static_cast<int64_t>((100.0 + elapsed) * 1e9));
     objects->objects.front().kinematics.initial_pose_with_covariance.pose.position.x =
-      20.0 + 0.3 * elapsed;
+      20.0 + 0.5 * elapsed;
     OppositeLaneBorrowingTestPeer::observe(*planner);
   }
   EXPECT_FALSE(OppositeLaneBorrowingTestPeer::stationary(*planner, objects->objects.front()));
@@ -1286,7 +1304,7 @@ TEST_F(OppositeLaneTest, CampusPositionMotionWithZeroReportedSpeedIsNotStationar
 TEST_F(OppositeLaneTest, CampusSecondaryMotionRevokesExtensionEligibility)
 {
   parameters->opposite_lane.campus_agv = true;
-  parameters->opposite_lane.static_speed_threshold = 1.0;
+  parameters->opposite_lane.static_speed_threshold = 0.4;
   parameters->opposite_lane.static_observation_time = 0.5;
   OppositeLaneBorrowingTestPeer::setReturningScenario(*planner);
   auto current = std::const_pointer_cast<autoware_perception_msgs::msg::PredictedObjects>(
@@ -1294,7 +1312,7 @@ TEST_F(OppositeLaneTest, CampusSecondaryMotionRevokesExtensionEligibility)
   auto & object = current->objects.front();
   ASSERT_TRUE(OppositeLaneBorrowingTestPeer::stationary(*planner, object));
   ASSERT_TRUE(OppositeLaneBorrowingTestPeer::returnExtendible(*planner));
-  object.kinematics.initial_twist_with_covariance.twist.linear.x = 0.3;
+  object.kinematics.initial_twist_with_covariance.twist.linear.x = 0.5;
   current->header.stamp = rclcpp::Time(current->header.stamp) + rclcpp::Duration::from_seconds(0.1);
   OppositeLaneBorrowingTestPeer::observe(*planner);
   EXPECT_FALSE(OppositeLaneBorrowingTestPeer::stationary(*planner, object));

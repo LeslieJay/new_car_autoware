@@ -1,0 +1,63 @@
+map_dir: /home/nvidia/autoware_map/hy_2_5
+map_file: hy_1124_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route:
+  lane: '3839'
+  start_s: 100.0
+  goal_s: 240.0
+speed: 2.0
+repeats: 1
+groups:
+- D
+startup_timeout: 180
+release_after: 15.0
+strict_goal: true
+record_bag: false
+cases:
+- name: gap_6
+  spacing_metrics: true
+  borrow_lane: '3838'
+  require_borrow: true
+  distance: 55
+  lateral: -0.4
+  width: 3.2
+  length: 2.0
+  required_simple_phase: HOLD_OFFSET
+  event: add_running
+  secondary:
+    distance: 61
+    lateral: -0.4
+    width: 3.2
+    length: 2.0
+- name: gap_12
+  spacing_metrics: true
+  borrow_lane: '3838'
+  require_borrow: true
+  distance: 55
+  lateral: -0.4
+  width: 3.2
+  length: 2.0
+  required_simple_phase: HOLD_OFFSET
+  event: add_running
+  secondary:
+    distance: 67
+    lateral: -0.4
+    width: 3.2
+    length: 2.0
+- name: gap_24
+  spacing_metrics: true
+  borrow_lane: '3838'
+  require_borrow: true
+  distance: 55
+  lateral: -0.4
+  width: 3.2
+  length: 2.0
+  required_simple_phase: HOLD_OFFSET
+  event: add_running
+  secondary:
+    distance: 79
+    lateral: -0.4
+    width: 3.2
+    length: 2.0
+goal_tolerance_m: 0.1

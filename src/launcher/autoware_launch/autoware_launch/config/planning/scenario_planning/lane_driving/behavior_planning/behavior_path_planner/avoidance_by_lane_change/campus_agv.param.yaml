@@ -117,7 +117,7 @@
             hard_margin: 0.2                           # [m]
             hard_margin_for_parked_vehicle: 0.2        # [m]
         bicycle:
-          th_moving_speed: 0.28                        # 1.0km/h
+          th_moving_speed: 0.4                        # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8
@@ -126,7 +126,7 @@
             hard_margin: 1.0                           # [m]
             hard_margin_for_parked_vehicle: 1.0        # [m]
         motorcycle:
-          th_moving_speed: 1.0                         # 3.6km/h
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8
@@ -135,7 +135,7 @@
             hard_margin: 1.0                           # [m]
             hard_margin_for_parked_vehicle: 1.0        # [m]
         pedestrian:
-          th_moving_speed: 0.28                        # 1.0km/h
+          th_moving_speed: 0.4                        # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8

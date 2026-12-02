@@ -24,14 +24,14 @@ from tier4_planning_msgs.msg import AvoidanceDebugMsgArray
 from autoware_internal_planning_msgs.msg import PlanningFactorArray
 from tier4_rtc_msgs.msg import CooperateStatusArray
 from autoware_planning_validator.msg import PlanningValidatorStatus
-from autoware_perception_msgs.msg import ObjectClassification
+from autoware_perception_msgs.msg import ObjectClassification, Shape
 from tier4_simulation_msgs.msg import DummyObject
 from rcl_interfaces.srv import ListParameters, GetParameters
 from rclpy.parameter import parameter_value_to_python
 
 from simple_avoidance_distance_test import DistanceNode, PlanningPath, load_yaml
 from dummy_object_utils import make_dummy_object, yaw_to_quaternion
-from dual_avoidance_common import footprint, inside, manager_state, rectangle_distance, verdict, point_segment, simplify
+from dual_avoidance_common import fixed_goal_method, straight_lane_clearance, footprint, inside, manager_state, rectangle_distance, verdict, point_segment, simplify
 from dual_avoidance_suite import BASE, BPP, write_json, stop_process
 
 
@@ -57,8 +57,21 @@ class DualScenario(DistanceNode):
         self.opposite_entered = False
         self.returned = False
         self.objects_verified = set()
+        self.perceived_widths = {}
+        self.confirmed_widths = set()
         self.injections = []
         self.event_fired = False
+        self.growth_verified = False
+        self.peak_lateral_offset = 0.0
+        self.planned_peak_shift = 0.0
+        self.planned_crossing = dict(left=0.0, right=0.0)
+        self.actual_crossing = dict(left=0.0, right=0.0)
+        self.execution_path_samples = 0
+        self.latest_body = []
+        self.near_goal_since = None
+        self.near_goal_duration = 0.0
+        self.case_start_epoch = None
+        self.runtime_params = {}
         self.released = False
         self.phase = 'setup'
         self.started = None
@@ -73,11 +86,27 @@ class DualScenario(DistanceNode):
         self.state_transitions = 0
         self.processing_times = {}
         self.borrowing_complete = False
+        self.borrow_passed_before_return = False
+        self.ordered_return = False
+        self.full_return_pose = None
+        self.clearance_by_object = {}
+        self.last_borrow_state = None
+        self.planned_returns = []
+        if case.get('spacing_metrics'):
+            from shapely.geometry import Polygon
+            from shapely.prepared import prep
+            self.spacing_lane = prep(Polygon([p[:2] for p in map_data['lanes'][case['borrow_lane']]['polygon']]))
+        self.planned_borrow = False
+        self.peak_borrow_depth = 0.0
         self.raw_last = None
         self.new_running_at = None
         self.all_passed_once = False
         self.autonomous_seen=False
         self.injection_speed=None
+        self.delayed_obstacle = None
+        self.delayed_obstacle_seen = None
+        self.terminal_still_since = None
+        self.terminal_still_duration = 0.0
         self.ego_geometry = {'rear':0.676,'front':1.554,'half_width':0.6525}
         self.road_polygons=[]
         boundary_uses={}
@@ -100,7 +129,7 @@ class DualScenario(DistanceNode):
         self.create_subscription(PlanningValidatorStatus,'/planning/planning_validator/validation_status',self.validator,10)
         self.create_subscription(OperationModeState,'/api/operation_mode/state',self.operation_mode,
                                  QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        for module in ('static_obstacle_avoidance','avoidance_by_lane_change','lane_change_left','lane_change_right',
+        for module in ('static_obstacle_avoidance','avoidance_by_lane_change','simple_avoidance','lane_change_left','lane_change_right',
                        'obstacle_stop','dynamic_obstacle_stop','goal_planner'):
             self.create_subscription(PlanningFactorArray,'/planning/planning_factors/'+module,
                                      lambda m,name=module:self.factors(name,m),10)
@@ -126,7 +155,7 @@ class DualScenario(DistanceNode):
         self.candidates = [(n,s) for n,s in data['candidate']]
         running = [n for n,s in self.approved if s=='RUNNING']
         self.executed.update(running)
-        if running and abs(self.latest_speed)>0.05 and self.new_running_at is None and any(n in ('static_obstacle_avoidance','avoidance_by_lane_change') for n in running):
+        if running and abs(self.latest_speed)>0.05 and self.new_running_at is None and any(n in ('static_obstacle_avoidance','avoidance_by_lane_change','simple_avoidance') for n in running):
             self.new_running_at = time.monotonic()
         if self.raw_last != data:
             self.state_transitions += 1
@@ -175,6 +204,10 @@ class DualScenario(DistanceNode):
                                        transition=msg.is_in_transition))
 
     def _rosout(self,msg):
+        if '[SIMPLE_AVOIDANCE]' in msg.msg and (
+            'committed stop reason=' in msg.msg or 'safety stop before target uuid=' in msg.msg
+        ):
+            self.refusal_evidence = True
         if '[OPPOSITE_BORROWING]' in msg.msg:
             fields = dict(re.findall(r'([a-z_]+)=([^\s]+)',msg.msg))
             self.borrowing_complete |= fields.get('phase')=='complete'
@@ -184,6 +217,11 @@ class DualScenario(DistanceNode):
 
     def _objects(self,msg):
         self.latest_objects = msg
+        if self.case.get('event')=='grow_running' and self.event_fired:
+            target=self.case['grow_to']
+            for obj in msg.objects:
+                if abs(obj.shape.dimensions.x-target.get('length',obj.shape.dimensions.x))<0.5 and abs(obj.shape.dimensions.y-target.get('width',obj.shape.dimensions.y))<0.3:
+                    self.growth_verified=True
         if self.phase!='running':
             return
         for index,item in enumerate(self.injections):
@@ -193,14 +231,109 @@ class DualScenario(DistanceNode):
             for obj in msg.objects:
                 p = obj.kinematics.initial_pose_with_covariance.pose.position
                 if math.hypot(p.x-x,p.y-y)<1.5:
+                    if (index == 1 and self.delayed_obstacle is not None and
+                            self.delayed_obstacle_seen is None):
+                        self.delayed_obstacle_seen = dict(
+                            uuid=bytes(obj.object_id.uuid).hex(), xy=[p.x,p.y],
+                            stamp=msg.header.stamp.sec+msg.header.stamp.nanosec/1e9)
                     self.objects_verified.add(index)
                     self.emit('object_seen/'+str(index),bytes(obj.object_id.uuid).hex())
+                    if self.case.get('scan_side') or self.case.get('strict_goal'):
+                        shape = obj.shape
+                        yaw = yaw_of(obj.kinematics.initial_pose_with_covariance.pose.orientation)
+                        diff = yaw-self.case['ego']['yaw']
+                        if shape.type==Shape.BOUNDING_BOX:
+                            width = (abs(math.sin(diff))*shape.dimensions.x +
+                                     abs(math.cos(diff))*shape.dimensions.y)
+                        elif shape.type==Shape.CYLINDER:
+                            width = shape.dimensions.x
+                        elif shape.footprint.points:
+                            offsets = [math.sin(diff)*q.x + math.cos(diff)*q.y
+                                       for q in shape.footprint.points]
+                            width = max(offsets)-min(offsets)
+                        else:
+                            continue
+                        if math.isfinite(width) and width>0.0:
+                            if abs(width - item['spec']['width']) <= 0.10:
+                                self.confirmed_widths.add(index)
+                            limits = self.perceived_widths.setdefault(index,[width,width])
+                            limits[0] = min(limits[0], width)
+                            limits[1] = max(limits[1], width)
 
     def object_pose(self,item):
         pose = item['spec']['pose']
         dt = max(0,self.get_clock().now().nanoseconds/1e9-item['stamp'])
         speed = item['speed']
         return pose['x']+speed*dt*math.cos(pose['yaw']),pose['y']+speed*dt*math.sin(pose['yaw']),pose['yaw']
+
+    def terminal_method(self):
+        goal = self.case['goal']
+        error = math.hypot(self.latest_pose[0]-goal['x'], self.latest_pose[1]-goal['y'])
+        arrived = self.route_state == RouteState.ARRIVED
+        if self.case.get('require_delayed_return'):
+            arrived = arrived and self.terminal_still_duration >= 1.0
+        return fixed_goal_method(arrived, error, self.near_goal_duration, self.case.get('strict_goal', False), self.case.get('goal_tolerance_m', 0.05))
+
+    def capture_shape(self, stream, msg):
+        if 'inject_station' not in self.case or self.phase != 'running':
+            return
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+        if t - getattr(self, 'last_shape_' + stream, -1) < 0.5:
+            return
+        setattr(self, 'last_shape_' + stream, t)
+        points = [getattr(pt, 'point', pt) for pt in msg.points]
+        self.emit('shape_' + stream, dict(stamp=t, points=[
+            [p.pose.position.x,p.pose.position.y,p.longitudinal_velocity_mps] for p in points]), False)
+
+    def _trajectory(self, msg):
+        super()._trajectory(msg)
+        self.capture_shape('trajectory', msg)
+
+    def _behavior_path(self, msg):
+        super()._behavior_path(msg)
+        self.capture_shape('behavior', msg)
+        if self.case.get('spacing_metrics') and self.phase == 'running' and ('simple_avoidance', 'RUNNING') in self.approved:
+            from shapely.geometry import Polygon
+            on_lane = False
+            returns = []
+            for point in msg.points:
+                pose = point.point.pose
+                shape = footprint(pose.position.x, pose.position.y, yaw_of(pose.orientation), **self.ego_geometry)
+                overlaps = self.spacing_lane.intersects(Polygon(shape))
+                if on_lane and not overlaps:
+                    returns.append([round(pose.position.x, 2), round(pose.position.y, 2)])
+                on_lane = overlaps
+            self.planned_returns = returns
+            self.emit('spacing_planned_returns', returns)
+        if (self.case.get('require_borrow') and self.case.get('strict_goal') and
+                self.phase == 'running' and not self.planned_borrow and
+                ('simple_avoidance', 'RUNNING') in self.approved):
+            polygon = self.map_data['lanes'][self.case['borrow_lane']]['polygon']
+            for p in msg.points:
+                pose = p.point.pose
+                body = footprint(pose.position.x, pose.position.y, yaw_of(pose.orientation),
+                                 **self.ego_geometry)
+                if any(inside(corner, polygon) for corner in body):
+                    self.planned_borrow = True
+                    break
+        if (
+            not self.case.get('scan_side') or self.phase!='running' or
+            ('simple_avoidance', 'RUNNING') not in self.approved or not msg.points
+        ):
+            return
+        heading = self.case['ego']
+        sine, cosine = math.sin(heading['yaw']), math.cos(heading['yaw'])
+        for point in msg.points:
+            pose = point.point.pose
+            x, y = pose.position.x, pose.position.y
+            lateral = -(x-heading['x'])*sine + (y-heading['y'])*cosine
+            self.planned_peak_shift = max(self.planned_peak_shift, abs(lateral))
+            crossing = straight_lane_clearance(
+                footprint(x,y,yaw_of(pose.orientation),**self.ego_geometry),
+                heading,self.case['lane_width'])
+            for side, depth in crossing.items():
+                self.planned_crossing[side] = max(self.planned_crossing[side],depth)
+        self.execution_path_samples += 1
 
     def _odom(self,msg):
         super()._odom(msg)
@@ -209,10 +342,40 @@ class DualScenario(DistanceNode):
         stamp = msg.header.stamp.sec+msg.header.stamp.nanosec/1e9
         if stamp-self.last_geometry_stamp<0.045:
             return
+        if stamp-self.last_geometry_stamp>0.25:
+            self.near_goal_since = None
+            self.near_goal_duration = 0.0
+            self.terminal_still_since = None
+            self.terminal_still_duration = 0.0
         self.last_geometry_stamp = stamp
+        if abs(self.latest_speed) <= 0.02:
+            if self.terminal_still_since is None:
+                self.terminal_still_since = stamp
+            self.terminal_still_duration = stamp - self.terminal_still_since
+        else:
+            self.terminal_still_since = None
+            self.terminal_still_duration = 0.0
+        center=self.map_data['lanes'][self.case['lane']]['center']
+        offset=min(point_segment(self.latest_pose,a,b) for a,b in zip(center,center[1:]))
+        self.lateral_offset=offset
+        self.peak_lateral_offset=max(self.peak_lateral_offset,offset)
         p = msg.pose.pose.position
         angle = yaw_of(msg.pose.pose.orientation)
         body = footprint(p.x,p.y,angle,**self.ego_geometry)
+        self.latest_body = body
+        goal = self.case['goal']
+        goal_error = math.hypot(p.x-goal['x'], p.y-goal['y'])
+        if goal_error <= self.case.get('goal_tolerance_m', 0.05) and abs(self.latest_speed) <= 0.02:
+            if self.near_goal_since is None:
+                self.near_goal_since = stamp
+            self.near_goal_duration = stamp-self.near_goal_since
+        else:
+            self.near_goal_since = None
+            self.near_goal_duration = 0.0
+        if self.case.get('scan_side'):
+            crossing = straight_lane_clearance(body,self.case['ego'],self.case['lane_width'])
+            for side, depth in crossing.items():
+                self.actual_crossing[side] = max(self.actual_crossing[side],depth)
         self.geometry_samples += 1
         # Sample all body edges as well as vertices to detect bodies spanning non-road gaps.
         edge_points = []
@@ -225,7 +388,7 @@ class DualScenario(DistanceNode):
         self.min_boundary_clearance=min(self.min_boundary_clearance,boundary_clearance) if self.min_boundary_clearance is not None else boundary_clearance
         self.boundary_violations += int(outside)
         lane = self.map_data['lanes'][self.case['lane']]
-        if 'goal_lane' not in self.case['route']:
+        if 'goal_lane' not in self.case['route'] or self.case.get('borrow_lane'):
             # Only classify opposite occupancy on the validated straight lane pair.
             pair = [p for p in self.map_data['shared_boundary_pairs'] if self.case['lane'] in p['lanes'] and p['direction']=='opposite']
             opposite_polygons = [self.map_data['lanes'][n]['polygon'] for pair_item in pair
@@ -236,7 +399,7 @@ class DualScenario(DistanceNode):
             elif any(inside(q,poly) for q in body for poly in opposite_polygons):
                 self.returned = False
         passed = True
-        for item in self.injections:
+        for index,item in enumerate(self.injections):
             if not item['active']:
                 continue
             x,y,yaw = self.object_pose(item)
@@ -244,6 +407,8 @@ class DualScenario(DistanceNode):
             obstacle = footprint(x,y,yaw,spec['length']/2,spec['length']/2,spec['width']/2)
             distance = rectangle_distance(body,obstacle)
             self.min_clearance = min(self.min_clearance,distance) if self.min_clearance is not None else distance
+            if self.case.get('spacing_metrics'):
+                self.clearance_by_object[index] = min(self.clearance_by_object.get(index, distance), distance)
             self.collision |= distance<=1e-6
             if spec['initially_ahead']:
                 heading = self.case['ego']['yaw']
@@ -251,6 +416,31 @@ class DualScenario(DistanceNode):
                 rear_s = min(q[0]*math.cos(heading)+q[1]*math.sin(heading) for q in body)
                 far_s = max(q[0]*math.cos(heading)+q[1]*math.sin(heading) for q in obstacle)
                 passed &= rear_s>far_s
+                if self.case.get('spacing_metrics') and rear_s > far_s and not item.get('passed'):
+                    item['passed'] = True
+                    self.emit('spacing_passed/'+str(index), list(self.latest_pose), False)
+        if self.case.get('strict_goal') and self.case.get('require_borrow'):
+            borrowed_lane = self.map_data['lanes'][self.case['borrow_lane']]['polygon']
+            on_borrowed_lane = any(inside(corner, borrowed_lane) for corner in body)
+            back_in_source = all(inside(corner, lane['polygon']) for corner in body)
+            if self.case.get('spacing_metrics'):
+                state = 'source' if back_in_source else ('borrowed' if on_borrowed_lane else 'other')
+                if state != self.last_borrow_state:
+                    self.emit('spacing_body_state', dict(state=state, pose=list(self.latest_pose)), False)
+                    self.last_borrow_state = state
+            if on_borrowed_lane:
+                shared = next(lane[side] for side in ('left','right') if lane['members'][side] in
+                              {self.map_data['lanes'][self.case['borrow_lane']]['members'][k] for k in ('left','right')})
+                for corner in body:
+                    if inside(corner, borrowed_lane):
+                        depth = min(point_segment(corner,a,b) for a,b in zip(shared,shared[1:]))
+                        self.peak_borrow_depth = max(self.peak_borrow_depth,depth)
+            if self.borrow_passed_before_return and passed and back_in_source:
+                if not self.ordered_return:
+                    self.full_return_pose = list(self.latest_pose)
+                self.ordered_return = True
+            if passed and self.planned_borrow and on_borrowed_lane and self.injections:
+                self.borrow_passed_before_return = True
         self.all_passed_once = passed
         if abs(self.latest_speed)<0.05:
             self.stop_since = self.stop_since or time.monotonic()
@@ -308,6 +498,11 @@ class DualScenario(DistanceNode):
         sources=['scene_module_manager.param.yaml',
                  'autoware_behavior_path_static_obstacle_avoidance_module/static_obstacle_avoidance.param.yaml',
                  'avoidance_by_lane_change/avoidance_by_lane_change.param.yaml']
+        if self.group == 'B' and self.case.get('reference_profile') == 'campus_agv':
+            sources[-1] = 'avoidance_by_lane_change/campus_agv.param.yaml'
+            sources.append('lane_change/campus_agv.param.yaml')
+        if self.group=='D':
+            sources.append('autoware_behavior_path_simple_avoidance_module/simple_avoidance.param.yaml')
         def flat(value,prefix=''):
             result={}
             for key,item in value.items():
@@ -321,6 +516,11 @@ class DualScenario(DistanceNode):
         for source in sources:
             path=root/source
             expected=flat(load_yaml(path)['/**']['ros__parameters'])
+            if (self.group=='D' and source=='scene_module_manager.param.yaml' and
+                    not (self.case.get('strict_goal') and self.case.get('enable_opposite_lane_borrowing'))):
+                expected['simple_avoidance.enable_simultaneous_execution_as_approved_module']=False
+            if self.group=='D' and source.endswith('/simple_avoidance.param.yaml'):
+                expected['simple_avoidance.enable_opposite_lane_borrowing']=self.case.get('enable_opposite_lane_borrowing', True)
             mismatches={key:dict(source=value,runtime=params[key]) for key,value in expected.items()
                         if key in params and params[key]!=value}
             checks.append(dict(path=str(path),sha256=file_hash(path),compared=sum(k in params for k in expected),
@@ -329,8 +529,32 @@ class DualScenario(DistanceNode):
         if any(item['mismatches'] for item in checks):
             self.environment_errors.append('Runtime/source parameter mismatch; see parameter_comparison.json')
 
+    def verify_simple_only(self):
+        names = {
+            'SimpleAvoidanceModuleManager': 'simple_avoidance',
+            'StaticObstacleAvoidanceModuleManager': 'static_obstacle_avoidance',
+            'AvoidanceByLaneChangeModuleManager': 'avoidance_by_lane_change',
+            'SimpleLaneChangeAvoidanceModuleManager': 'simple_lane_change_avoidance',
+            'DynamicObstacleAvoidanceModuleManager': 'dynamic_obstacle_avoidance',
+        }
+        actual = {name.split('::')[-1] for name in self.runtime_params.get('launch_modules', [])}
+        if actual & names.keys() != {'SimpleAvoidanceModuleManager'}:
+            self.environment_errors.append('Runtime launch_modules does not isolate Simple Avoidance')
+        if self.registered & set(names.values()) != {'simple_avoidance'}:
+            self.environment_errors.append('Runtime manager does not isolate Simple Avoidance')
+        expected_opposite = self.case.get('enable_opposite_lane_borrowing', True)
+        if self.runtime_params.get('simple_avoidance.enable_opposite_lane_borrowing') is not expected_opposite:
+            self.environment_errors.append('Runtime opposite-lane setting differs from test case')
+
     def resolve_thresholds(self):
         if 'object_speed_threshold_offset' not in self.case:
+            return
+        if self.group=='D':
+            if 'motion_duration_threshold_offset' in self.case:
+                raise ValueError('Group D does not have a moving-duration threshold')
+            self.case['objects'][0]['speed']=max(
+                0, self.runtime_params['simple_avoidance.th_moving_speed'] +
+                self.case['object_speed_threshold_offset'])
             return
         namespace='avoidance' if self.group=='A' else 'avoidance_by_lane_change'
         key=namespace+'.target_object.car.'
@@ -397,7 +621,7 @@ class DualScenario(DistanceNode):
         self.emit('object_injected',dict(index=len(self.injections),uuid=bytes(obj.id.uuid).hex(),spec=spec),False)
         self.injections.append(item)
 
-    def change_object(self,index,remove=False,speed=None):
+    def change_object(self,index,remove=False,speed=None,dimensions=None):
         item = self.injections[index]
         x,y,yaw = self.object_pose(item)
         msg=item['msg']
@@ -406,9 +630,20 @@ class DualScenario(DistanceNode):
             msg.action=DummyObject.DELETE
             item['active']=False
         else:
+            if dimensions and dimensions.get('anchor')=='rear':
+                delta=(float(dimensions.get('length',item['spec']['length']))-item['spec']['length'])/2
+                x+=delta*math.cos(yaw); y+=delta*math.sin(yaw)
             item['spec']['pose'].update(x=x,y=y,yaw=yaw)
             msg.initial_state.pose_covariance.pose.position.x=x
             msg.initial_state.pose_covariance.pose.position.y=y
+            speed = item['speed'] if speed is None else speed
+            if dimensions:
+                for key in ('length','width','height'):
+                    if key in dimensions:
+                        item['spec'][key]=float(dimensions[key])
+                msg.shape.dimensions.x=item['spec']['length']
+                msg.shape.dimensions.y=item['spec']['width']
+                msg.shape.dimensions.z=item['spec']['height']
             msg.initial_state.twist_covariance.twist.linear.x=float(speed)
             msg.action=DummyObject.MODIFY
             item['speed']=speed
@@ -416,15 +651,66 @@ class DualScenario(DistanceNode):
         self.object_pub.publish(msg)
         self.emit('object_changed',dict(index=index,removed=remove,speed=speed),False)
 
+    def simple_avoidance_phase(self):
+        """Read the latest planner phase written by this launch only."""
+        with (self.output/'launch.log').open('rb') as launch_log:
+            launch_log.seek(0, os.SEEK_END)
+            launch_log.seek(max(0, launch_log.tell() - 65536))
+            recent=launch_log.read()
+        samples=re.findall(
+            rb'\[(\d+\.\d+)\].*?\[SIMPLE_AVOIDANCE_TIMING\].*?state=([A-Z_]+)',
+            recent)
+        if not samples:
+            return None
+        stamp, phase=samples[-1]
+        if abs(time.time()-float(stamp))>1.0:
+            return None
+        return {'phase':phase.decode('ascii'),'stamp':float(stamp)}
+
     def scenario_event(self):
         if self.event_fired:
+            delay=self.case.get('release_after_growth')
+            if delay is not None and not self.released and time.monotonic()-self.growth_at>=delay:
+                self.change_object(0,remove=True); self.released=True
+                self.emit('growth_released',True)
             return
         event = self.case.get('event')
         elapsed = time.monotonic()-self.started
         fire = ((event in ('release_secondary','stop_target','move_target') and elapsed>=self.case.get('event_after',15)) or
                 (event=='remove_before_execution' and elapsed>=3 and abs(self.latest_speed)<0.05) or
-                (event in ('remove_running','add_running') and self.new_running_at is not None and
-                 time.monotonic()-self.new_running_at>=2))
+                (event in ('remove_running','add_running','grow_running') and self.new_running_at is not None and
+                 time.monotonic()-self.new_running_at>=self.case.get('event_after_running',2)))
+        if event == 'add_running' and 'inject_station' in self.case:
+            start = self.case['ego']
+            station = self.case['route']['start_s'] + ((self.latest_pose[0]-start['x'])*math.cos(start['yaw']) +
+                      (self.latest_pose[1]-start['y'])*math.sin(start['yaw']))
+            fire = station >= self.case['inject_station']
+            if fire:
+                self.emit('injection_station', dict(station=station, speed=self.latest_speed, approved=list(self.approved)))
+        if event=='grow_running':
+            offset=getattr(self,'lateral_offset',0.0)
+            fire = fire and offset>=self.case.get('min_growth_offset',0.5)
+            if 'growth_at_advance' in self.case:
+                start = self.case['ego']
+                # This opt-in fixture is on the validated straight test lane.
+                advance = ((self.latest_pose[0] - start['x']) * math.cos(start['yaw']) +
+                           (self.latest_pose[1] - start['y']) * math.sin(start['yaw']))
+                fire = (fire and advance >= self.case['growth_at_advance'] and
+                        ('static_obstacle_avoidance', 'RUNNING') in self.approved)
+            if self.case.get('grow_on_return'):
+                fire = fire and self.peak_lateral_offset>=0.8 and offset<self.peak_lateral_offset-self.case.get('return_offset_drop',0.03)
+        if event=='add_running' and self.case.get('add_on_return'):
+            fire = fire and self.opposite_entered and abs(self.latest_speed) > 0.05
+            drop = self.peak_lateral_offset - getattr(self,'lateral_offset',0.0)
+            if 'return_offset_drop' in self.case:
+                fire = fire and drop > self.case['return_offset_drop']
+        required_phase=self.case.get('required_simple_phase')
+        if fire and required_phase:
+            phase=self.simple_avoidance_phase()
+            fire = (self.opposite_entered and ('simple_avoidance', 'RUNNING') in self.approved and
+                    phase is not None and phase['phase']==required_phase)
+            if fire:
+                self.emit('injection_planner_phase',phase)
         if not fire:
             return
         if event=='release_secondary':
@@ -433,6 +719,17 @@ class DualScenario(DistanceNode):
             self.change_object(0,remove=True); self.released=True
         elif event=='add_running':
             self.spawn(self.case['objects'][1])
+            if required_phase:
+                injected = self.injections[-1]
+                self.delayed_obstacle = dict(
+                    phase=phase['phase'], speed=self.latest_speed, stamp=injected['stamp'],
+                    ego_xy=list(self.latest_pose), planned_returns=self.planned_returns,
+                    lateral_return_m=self.peak_lateral_offset-getattr(self,'lateral_offset',0.0),
+                    uuid=bytes(injected['msg'].id.uuid).hex())
+                self.emit('delayed_obstacle_injection',self.delayed_obstacle,False)
+        elif event=='grow_running':
+            self.change_object(0,dimensions=self.case['grow_to'])
+            self.growth_at=time.monotonic()
         elif event=='stop_target':
             self.change_object(0,speed=0.0)
         elif event=='move_target':
@@ -484,7 +781,8 @@ def main():
                  '/perception/object_recognition/objects|/simulation/dummy_perception_publisher/object_info|'
                  '/localization/(kinematic_state|acceleration)|/control/(command/.*|trajectory_follower/control_cmd)|'
                  '/vehicle/status/.*|/api/(routing/state|operation_mode/state)|/rosout|/tf|/tf_static')
-        recorder=subprocess.Popen(['ros2','bag','record','--storage','sqlite3','-o',str(args.output/'bag'),'-e',regex],
+        if case.get('record_bag', True):
+            recorder=subprocess.Popen(['ros2','bag','record','--storage','sqlite3','-o',str(args.output/'bag'),'-e',regex],
             stdout=record_log,stderr=subprocess.STDOUT,start_new_session=True)
         if node.setup(args.startup_timeout):
             # Dump the actual node's declared parameters, not only source YAML.
@@ -496,6 +794,9 @@ def main():
                         node.verify_parameters(params)
                 except RuntimeError as error:
                     node.environment_errors.append(f'Runtime parameter snapshot failed: {name}: {error}')
+            if args.group=='D':
+                node.verify_simple_only()
+        if not node.environment_errors:
             node.phase='running'
             node.case_start_epoch=node.get_clock().now().nanoseconds/1e9
             node.started=time.monotonic()
@@ -532,25 +833,44 @@ def main():
                 node.scenario_event()
                 node.publish_drive_gear()
                 node.spin_for(0.1)
-                if node.route_state==RouteState.ARRIVED:
+                if (((args.group=='D' or 'inject_station' in case) and node.terminal_method()) or
+                        (not case.get('strict_goal') and not case.get('require_delayed_return') and node.route_state==RouteState.ARRIVED)):
                     node.spin_for(1); break
                 if node.collision or node.boundary_violations:
                     break
+                if (
+                    args.group=='D' and node.stop_since is not None and
+                    time.monotonic()-node.stop_since>=30 and not node.refusal_evidence
+                ):
+                    with (args.output/'launch.log').open('rb') as launch_log:
+                        launch_log.seek(0, os.SEEK_END)
+                        launch_log.seek(max(0, launch_log.tell()-65536))
+                        recent = launch_log.read()
+                        node.refusal_evidence = any(marker in recent for marker in (
+                            b'[SIMPLE_AVOIDANCE] committed stop reason=',
+                            b'[SIMPLE_AVOIDANCE] safety stop before target uuid=',
+                        ))
                 if node.stop_since is not None and time.monotonic()-node.stop_since>=30 and node.refusal_evidence and \
                    (not case.get('event') or node.event_fired) and all(item['speed']==0 for item in node.injections if item['active']):
                     break
-            expected={'static_obstacle_avoidance':args.group!='B','avoidance_by_lane_change':args.group!='A'}
+            expected={'static_obstacle_avoidance':args.group in ('A','C'),
+                      'avoidance_by_lane_change':args.group in ('B','C'),
+                      'simple_avoidance':args.group=='D'}
+            if args.group == 'D':
+                expected['simple_lane_change_avoidance'] = False
             for name,enabled in expected.items():
                 if (name in node.registered)!=enabled:
                     node.environment_errors.append(f'Loaded module mismatch: {name}, expected enabled={enabled}')
-        stop_process(recorder); recorder=None; record_log.flush()
+        stop_process(recorder, interrupt_timeout=40); recorder=None; record_log.flush()
         from campus_agv_scenario import recorded_validation
-        recorded=recorded_validation(args.output/'bag',node.case_start_epoch)
+        record_bag = case.get('record_bag', True)
+        recorded = recorded_validation(args.output/'bag', node.case_start_epoch) if record_bag else {}
+
         # Live counts cover only the test phase. Recorded counts are retained for auditing.
         bag_valid=(args.output/'bag/metadata.yaml').exists() and any((args.output/'bag').glob('*.db3'))
         if node.validator_samples==0:
             node.environment_errors.append('No planning validator samples during test')
-        if recorded['invalid_count'] and not recorded['non_latency_invalid_count'] and not node.validator_non_latency_invalid:
+        if recorded.get('invalid_count') and not recorded['non_latency_invalid_count'] and not node.validator_non_latency_invalid:
             node.environment_errors.append('Planning timing check failed; environment retry required; samples retained')
         if not node.autonomous_seen:
             node.environment_errors.append('Autonomous control never confirmed by operation mode state')
@@ -562,15 +882,26 @@ def main():
             # cases never invoke. Keep its independent crash visible in results.
             if not failure['process'].startswith('autoware_manual_lane_change_handler_node-'):
                 node.environment_errors.append('Required process exited: '+failure['process'])
+        delayed_return_updates = [
+            dict(stamp=float(stamp), extension_m=float(extension), phase=phase,
+                 advance_m=float(advance))
+            for stamp, extension, phase, advance in re.findall(
+                r'\[(\d+\.\d+)\].*?\[SIMPLE_AVOIDANCE\] return delayed '
+                r'([\d.]+) m phase=([A-Z_]+) advance=([\d.]+) m', log)
+            if node.delayed_obstacle and float(stamp) >= node.delayed_obstacle['stamp']
+        ]
         data=dict(scenario=case['name'],group=args.group,environment_errors=node.environment_errors,
             process_failures=process_failures,
+            simple_return_extensions=len(re.findall(r'\[SIMPLE_AVOIDANCE\] return delayed',log)),
+            static_recovery_updates=len(re.findall(r'\[STATIC_RECOVERY\].*reason=return_extended_for_obstacle',log)),
+            static_recovery_reasons=sorted(set(re.findall(r'\[STATIC_RECOVERY\].*?reason=([^\s]+)',log))),
             system_load_end=os.getloadavg(),cpu_count=os.cpu_count(),
             arrived=node.route_state==RouteState.ARRIVED,route_state=node.route_state,
             passed_all=node.all_passed_once,collision=node.collision,boundary_violations=node.boundary_violations,
             min_clearance=node.min_clearance,min_boundary_clearance=node.min_boundary_clearance,geometry_samples=node.geometry_samples,
-            validator_invalid=max(node.validator_invalid,recorded['invalid_count']),validator_samples=recorded['samples'],
-            validator_non_latency_invalid=max(node.validator_non_latency_invalid,recorded['non_latency_invalid_count']),
-            recorded_validator=recorded,bag_valid=bool(bag_valid),
+            validator_invalid=max(node.validator_invalid,recorded.get('invalid_count',0)),validator_samples=recorded.get('samples',node.validator_samples),
+            validator_non_latency_invalid=max(node.validator_non_latency_invalid,recorded.get('non_latency_invalid_count',0)),
+            recorded_validator=recorded,bag_valid=bool(bag_valid),record_bag=record_bag,
             manager_samples=node.manager_samples,executed_modules=sorted(node.executed),
             registered_modules=sorted(node.registered),state_transitions=node.state_transitions,
             processing_time_max_ms=node.processing_times,
@@ -581,12 +912,91 @@ def main():
                            (node.min_clearance is None or node.min_clearance>0),
             control_ready=all(node.topic_seen.get(k,False) for k in ('gate_control','trajectory_follower_control')),
             autonomous_confirmed=node.autonomous_seen,
-            scenario_event=case.get('event'),event_fired=node.event_fired,
+            scenario_event=case.get('event'),event_fired=node.event_fired,growth_verified=node.growth_verified,
             actual_speed_max=max((abs(p[2]) for p in node.actual),default=0),
             actual_injection_speed=node.injection_speed,
+            min_clearance_by_object=node.clearance_by_object, delayed_obstacle=node.delayed_obstacle, delayed_obstacle_seen=node.delayed_obstacle_seen,
+            delayed_return_updates=delayed_return_updates,
+            terminal_still_duration_s=node.terminal_still_duration,
+            planned_borrow=node.planned_borrow, ordered_return=node.ordered_return,
+            goal_tolerance_m=case.get('goal_tolerance_m', 0.05), full_return_pose=node.full_return_pose, peak_borrow_depth_m=node.peak_borrow_depth, near_goal_duration_s=node.near_goal_duration,
             final_pose=node.latest_pose,final_speed=node.latest_speed,
+            terminal_method=node.terminal_method() if args.group=='D' or 'inject_station' in case else None,
+            final_goal_error_m=math.hypot(node.latest_pose[0]-case['goal']['x'],
+                                          node.latest_pose[1]-case['goal']['y']),
+            planned_peak_shift_m=node.planned_peak_shift,
+            planned_crossing_m=node.planned_crossing,actual_crossing_m=node.actual_crossing,
+            execution_path_samples=node.execution_path_samples,
+            perceived_width_range_m=node.perceived_widths,
+            scan_width_m=case.get('width') if case.get('scan_side') else None,
             request_observability='RTC requested flag when published; absent RTC is UNKNOWN, not false')
+        if case.get('event')=='grow_running' and node.event_fired and not node.growth_verified:
+            data['environment_errors'].append('Grown obstacle dimensions not observed in perception')
+        if args.group=='D' and any(marker in log for marker in (
+            '[SIMPLE_AVOIDANCE] committed stop reason=',
+            '[SIMPLE_AVOIDANCE] safety stop before target uuid=',
+        )):
+            data['refusal_evidence']=True
         data['result']=verdict(data)
+        if case.get('strict_goal'):
+            for index, spec in enumerate(case['objects']):
+                if index not in node.confirmed_widths:
+                    data['environment_errors'].append(f'Perceived width missing or incorrect for obstacle {index}')
+                    if data['result'] != 'ANOMALY':
+                        data['result'] = 'ENV_INVALID'
+            if case.get('expect_stop') and node.opposite_entered:
+                data['result'] = 'ANOMALY'
+                data['scenario_incomplete'] = 'Entered the opposing lane in a refusal case'
+        if args.group=='D' and data['actual_speed_max'] > 2.0:
+            data['result']='ANOMALY'
+            data['scenario_incomplete']='Observed absolute speed exceeded 2 m/s'
+        if args.group=='D' and data['result']=='PASS':
+            if case.get('strict_goal') and node.terminal_method() != f"WITHIN_{data['goal_tolerance_m']*100:g}_CM":
+                data['result']='INCONCLUSIVE'
+                data['scenario_incomplete']='Fixed goal tolerance or terminal standstill missing'
+            expected_side = case.get('expected_side')
+            approved = 'simple_avoidance' in data['executed_modules']
+            if (case.get('kind')=='empty' and approved) or (case['objects'] and not approved):
+                data['result']='INCONCLUSIVE'
+                data['scenario_incomplete']='Unexpected Simple Avoidance execution state'
+            if case.get('scan_side'):
+                other = 'right' if expected_side=='left' else 'left'
+                actual = data['actual_crossing_m']
+                planned = data['planned_crossing_m']
+                if expected_side=='none':
+                    valid_side = max(actual.values())<=0.01 and max(planned.values())<=0.01
+                else:
+                    valid_side = (min(actual[expected_side],planned[expected_side])>0.01 and
+                                  max(actual[other],planned[other])<=0.01)
+                returned = bool(node.latest_body) and all(inside(q, node.map_data['lanes'][case['lane']]['polygon'])
+                               for q in node.latest_body)
+                if not valid_side or not returned or not data['execution_path_samples']:
+                    data['result']='INCONCLUSIVE'
+                    data['scenario_incomplete']='Expected executed corridor and complete return not observed'
+            if case.get('expected_side')=='none' and node.opposite_entered:
+                data['result']='INCONCLUSIVE'
+                data['scenario_incomplete']='Unexpected opposite-lane entry'
+            if case.get('expect_stop'):
+                data['result']='ANOMALY'
+                data['scenario_incomplete']='Reached the goal in a required refusal case'
+            if case.get('strict_goal') and case.get('require_borrow') and not node.ordered_return:
+                data['result']='INCONCLUSIVE'
+                data['scenario_incomplete']='Missing obstacle clearance before complete return'
+            if case.get('require_borrow') and not case.get('strict_goal') and (
+                not data['opposite_entered'] or not data['returned'] or
+                'simple_avoidance' not in data['executed_modules']
+            ):
+                data['result']='INCONCLUSIVE'
+                data['scenario_incomplete']='No complete Simple Avoidance borrow observed'
+            if case.get('require_delayed_return'):
+                if (not node.delayed_obstacle_seen or not node.delayed_obstacle or
+                        not any(update['phase'] == case['required_simple_phase'] and
+                                update['advance_m'] > 0.0 for update in delayed_return_updates)):
+                    data['result']='INCONCLUSIVE'
+                    data['scenario_incomplete']='No verified delayed return after secondary injection'
+                elif not data['terminal_method'] or node.terminal_still_duration < 1.0:
+                    data['result']='INCONCLUSIVE'
+                    data['scenario_incomplete']='Terminal standstill was not observed'
         if case.get('event') and not node.event_fired and data['result'] in ('PASS','SAFE_STOP'):
             data['result']='INCONCLUSIVE'
             data['scenario_incomplete']='Required execution stage/event never occurred'
@@ -595,7 +1005,7 @@ def main():
         node.save_plot()
         print(json.dumps(data,ensure_ascii=False,indent=2),flush=True)
     finally:
-        stop_process(recorder)
+        stop_process(recorder, interrupt_timeout=40)
         record_log.close(); node.timeline.close(); node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

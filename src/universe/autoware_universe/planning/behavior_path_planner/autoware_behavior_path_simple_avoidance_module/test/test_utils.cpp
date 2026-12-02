@@ -16,6 +16,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 namespace autoware::behavior_path_planner
 {
 
@@ -67,9 +69,8 @@ TEST_F(SimpleAvoidanceUtilsTest, CalcShiftLengthNoRoomWhenRequiredExceedsMaxShif
 {
   const auto params = defaultParameters();
   constexpr double ego_half_width = 0.9;
-  // near_edge=2.0 + ego_hw=0.9 + margin=0.8 = 3.7 > max_shift 3.0
-  const auto target = makeTarget(2.5, 20.0, 0.5);
-  const double required = 2.0 + ego_half_width + params.lateral_margin;
+  const auto target = makeTarget(0.1, 20.0, 2.0);
+  const double required = 1.9 + ego_half_width + params.lateral_margin;
   ASSERT_GT(required, params.max_shift_length);
 
   const auto result = calcShiftLength(target, params, ego_half_width);
@@ -80,17 +81,16 @@ TEST_F(SimpleAvoidanceUtilsTest, CalcShiftLengthNoRoomWhenRequiredExceedsMaxShif
   EXPECT_GT(result.remaining_gap, 0.0);
 }
 
-TEST_F(SimpleAvoidanceUtilsTest, CalcShiftLengthNoRoomInFormerFalsePassBand)
+TEST_F(SimpleAvoidanceUtilsTest, PartialEncroachmentUsesMinimumShift)
 {
-  const auto params = defaultParameters();
-  constexpr double ego_half_width = 0.9;
-  // near_edge=1.5 + ego_hw=0.9 + margin=0.8 = 3.2 > max_shift 3.0
-  const auto target = makeTarget(2.0, 20.0, 0.5);
-
-  const auto result = calcShiftLength(target, params, ego_half_width);
-
-  EXPECT_EQ(result.reason, InfeasibleReason::NO_ROOM);
-  EXPECT_NEAR(result.remaining_gap, 0.2, 1e-6);
+  auto params = defaultParameters();
+  params.lateral_margin = 0.1;
+  params.max_shift_length = 0.8;
+  for (const double lateral : {-0.8, 0.8}) {
+    const auto result = calcShiftLength(makeTarget(lateral, 20.0), params, 0.65);
+    EXPECT_EQ(result.reason, InfeasibleReason::NONE);
+    EXPECT_NEAR(result.shift_length, std::copysign(0.45, -lateral), 1e-6);
+  }
 }
 
 TEST_F(SimpleAvoidanceUtilsTest, CalcShiftLengthNegativeLateralOffsetShiftsLeft)
@@ -131,6 +131,20 @@ TEST_F(SimpleAvoidanceUtilsTest, CheckFeasibilitySufficientDistance)
 
   EXPECT_EQ(result.reason, InfeasibleReason::NONE);
   EXPECT_GT(result.dist_to_obstacle, result.dist_to_shift_end);
+}
+
+TEST_F(SimpleAvoidanceUtilsTest, EndAtLongitudinalLimitIsFeasible)
+{
+  auto params = defaultParameters();
+  params.avoidance_start_distance_before_object_front = 2.0;
+  params.longitudinal_margin_before_object_front = 0.1;
+  params.shifting_lateral_jerk = 1.5;
+  for (int centimetres = 3000; centimetres < 3400; ++centimetres) {
+    const auto target = makeTarget(-0.4, centimetres / 100.0, 1.41, 1.01);
+    const auto result = checkFeasibility(target, 1.76, params, 1.0);
+    ASSERT_EQ(result.reason, InfeasibleReason::NONE) << centimetres;
+    EXPECT_LE(result.dist_to_shift_end, result.dist_to_obstacle);
+  }
 }
 
 TEST_F(SimpleAvoidanceUtilsTest, LateralExecutionLagUsesCurrentExpectedShift)
@@ -235,7 +249,8 @@ TEST_F(SimpleAvoidanceUtilsTest, JerkDistanceCanMoveAvoidanceStartEarlier)
 TEST_F(SimpleAvoidanceUtilsTest, CheckFeasibilityInsufficientDistance)
 {
   const auto params = defaultParameters();
-  const auto target = makeTarget(0.5, 5.0, 0.5, 1.0);
+  // dist_to_obstacle = 3.0 - 1.0 - 0.1 = 1.9m < min_shifting_distance (3.0m)
+  const auto target = makeTarget(0.5, 3.0, 0.5, 1.0);
   constexpr double ego_speed = 1.0;
   constexpr double shift_length = -2.0;
 
@@ -243,6 +258,25 @@ TEST_F(SimpleAvoidanceUtilsTest, CheckFeasibilityInsufficientDistance)
 
   EXPECT_EQ(result.reason, InfeasibleReason::INSUFFICIENT_DISTANCE);
   EXPECT_LE(result.dist_to_avoid_start, 0.0);
+}
+
+TEST_F(SimpleAvoidanceUtilsTest, CheckFeasibilityCompressesTransitionAtLowSpeed)
+{
+  auto params = defaultParameters();
+  params.min_shifting_distance = 2.0;
+  params.shifting_lateral_jerk = 1.5;
+  params.longitudinal_margin_before_object_front = 0.1;
+  params.avoidance_start_distance_before_object_front = 2.0;
+  // At 2.0 m/s, jerk_distance for 2.0 m shift exceeds 4.5 m, but available distance
+  // (5.0 - 0.5 - 0.1 = 4.4 m) >= min_shifting_distance (2.0 m) + 0.1 m, so transition compresses.
+  const auto target = makeTarget(0.5, 5.0, 0.5, 0.5);
+  const auto result = checkFeasibility(target, -2.0, params, 2.0);
+
+  EXPECT_EQ(result.reason, InfeasibleReason::NONE);
+  EXPECT_GT(result.jerk_distance, result.transition_distance);
+  EXPECT_GE(result.transition_distance, params.min_shifting_distance);
+  EXPECT_GT(result.dist_to_avoid_start, 0.0);
+  EXPECT_LE(result.dist_to_shift_end, result.dist_to_obstacle);
 }
 
 TEST_F(SimpleAvoidanceUtilsTest, CheckFeasibilityCloseObjectAtLowSpeed)

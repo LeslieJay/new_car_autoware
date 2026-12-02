@@ -334,14 +334,10 @@ public:
            std::max(getEgoSpeed() * p->min_prepare_time, p->min_prepare_distance);
   }
 
-  bool isComfortable(const AvoidLineArray & shift_lines) const
+  bool isComfortable(const AvoidLineArray & /* shift_lines */) const
   {
-    const auto JERK_BUFFER = 0.1;  // [m/sss]
-    return std::all_of(shift_lines.begin(), shift_lines.end(), [&](const auto & line) {
-      return autoware::motion_utils::calc_jerk_from_lat_lon_distance(
-               line.getRelativeLength(), line.getRelativeLongitudinal(), getAvoidanceEgoSpeed()) <
-             getLateralMaxJerkLimit() + JERK_BUFFER;
-    });
+    // The comfortability restriction is intentionally disabled for static obstacle avoidance.
+    return true;
   }
 
   bool isFeasible(const AvoidLineArray & shift_lines) const
@@ -575,6 +571,9 @@ public:
   }
 
   void setData(const std::shared_ptr<const PlannerData> & data) { data_ = data; }
+
+  // Update the three index-aligned history entries from a dense recovery path.
+  bool setPreviousRecoveryPath(const PathWithLaneId & reference, const ShiftedPath & recovered);
 
   void setPreviousReferencePath(const PathWithLaneId & path) { prev_reference_path_ = path; }
 

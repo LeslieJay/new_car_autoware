@@ -52,7 +52,7 @@ bool isWithinCommitmentWindow(double distance_to_shift_start, double commitment_
 
 ShiftLengthResult calcShiftLength(
   const AvoidanceTarget & target, const SimpleAvoidanceParameters & parameters,
-  const double ego_half_width);
+  const double ego_half_width, std::optional<bool> shift_left = std::nullopt);
 
 FeasibilityResult checkFeasibility(
   const AvoidanceTarget & target, const double shift_length,

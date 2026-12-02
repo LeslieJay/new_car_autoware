@@ -20,7 +20,7 @@ if(BUILD_TESTING)
   add_test(NAME test_lane_intrusion COMMAND test_lane_intrusion)
 
   add_executable(test_borrowing_math test/test_borrowing_math.cpp)
-  target_include_directories(test_borrowing_math PRIVATE src)
+  target_include_directories(test_borrowing_math PRIVATE src ${autoware_behavior_path_planner_common_INCLUDE_DIRS})
   target_compile_features(test_borrowing_math PRIVATE cxx_std_17)
   # Assertions remain active in RelWithDebInfo/Release builds.
   target_compile_options(test_borrowing_math PRIVATE -UNDEBUG)

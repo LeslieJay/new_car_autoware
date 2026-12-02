@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <launch>
   <!-- Essential parameters -->
-  <arg name="map_path" default="/home/nvidia/autoware_map/hy_1120/" description="point cloud and lanelet2 map directory path"/>
+  <arg name="map_path" default="/home/nvidia/autoware_map/hy_2_5/" description="point cloud and lanelet2 map directory path"/>
   <arg name="vehicle_model" default="byd_vehicle" description="vehicle model name"/>
   <arg name="sensor_model" default="byd_sensor_kit" description="sensor model name"/>
   <arg name="pointcloud_container_name" default="pointcloud_container"/>
@@ -34,7 +34,7 @@
   <!-- Control -->
   <arg name="check_external_emergency_heartbeat" default="false"/>
   <!-- Map -->
-  <arg name="lanelet2_map_file" default="hy_1120_lanelet2_map_with_latlon.osm" description="lanelet2 map file name"/>
+  <arg name="lanelet2_map_file" default="hy_1130_lanelet2_map_with_latlon.osm" description="lanelet2 map file name"/>
   <arg name="pointcloud_map_file" default="pointcloud_map.pcd" description="pointcloud map file name"/>
   <!-- System -->
   <arg name="system_run_mode" default="logging_simulation" description="run mode in system"/>
@@ -51,7 +51,7 @@
   <arg name="perception_mode" default="lidar" description="select perception mode. camera_lidar_radar_fusion, camera_lidar_fusion, lidar_radar_fusion, lidar, radar"/>
   <arg name="traffic_light_recognition/use_high_accuracy_detection" default="true" description="enable to use high accuracy detection for traffic light recognition"/>
   <!-- Auto mode setting-->
-  <arg name="avoidance_by_lane_change_profile" default="default"/>
+  <arg name="avoidance_by_lane_change_profile" default="campus_agv"/>
   <arg name="enable_all_modules_auto_mode" default="false" description="enable all module's auto mode"/>
   <arg name="is_simulation" default="false" description="Autoware's behavior will change depending on whether this is a simulation or not."/>
 

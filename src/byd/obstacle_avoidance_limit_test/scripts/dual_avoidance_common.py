@@ -122,6 +122,24 @@ def manager_state(text):
     return result
 
 
+def fixed_goal_method(arrived, distance, stopped_duration, strict=False, tolerance_m=0.05):
+    if arrived and not strict:
+        return 'ARRIVED'
+    if distance <= tolerance_m and stopped_duration >= 1.0:
+        return f'WITHIN_{tolerance_m * 100:g}_CM'
+    return None
+
+
+def straight_lane_clearance(points, reference_pose, lane_width):
+    """Return the maximum body-vertex crossing depth at each boundary."""
+    sine, cosine = math.sin(reference_pose['yaw']), math.cos(reference_pose['yaw'])
+    offsets = [
+        -(x-reference_pose['x'])*sine + (y-reference_pose['y'])*cosine for x, y in points
+    ]
+    return dict(left=max(0.0, max(offsets)-lane_width/2),
+                right=max(0.0, -min(offsets)-lane_width/2))
+
+
 def verdict(data):
     """Unknown evidence stays inconclusive; an observed safety failure always wins."""
     if data.get('collision') or data.get('boundary_violations',0) or data.get('validator_non_latency_invalid',data.get('validator_invalid',0)):
@@ -132,11 +150,12 @@ def verdict(data):
         return 'ENV_INVALID'
     if data.get('environment_errors'):
         return 'ENV_INVALID'
-    if not data.get('bag_valid') or not data.get('manager_samples') or not data.get('geometry_samples'):
+    has_evidence = data.get('bag_valid') if data.get('record_bag', True) else data.get('validator_samples',0) > 0
+    if not has_evidence or not data.get('manager_samples') or not data.get('geometry_samples'):
         return 'INCONCLUSIVE'
     if data.get('expected_objects',0) and not data.get('objects_verified'):
         return 'ENV_INVALID'
-    if data.get('arrived') and data.get('passed_all'):
+    if (data.get('arrived') or data.get('terminal_method')==f"WITHIN_{data.get('goal_tolerance_m',0.05)*100:g}_CM") and data.get('passed_all'):
         if data.get('opposite_entered') and not data.get('returned'):
             return 'ANOMALY'
         return 'PASS'

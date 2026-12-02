@@ -1396,3 +1396,36 @@ The shift points are modified by a filtering process in order to get the expecte
 Location of the avoidance specific parameter configuration file: `src/autoware/launcher/planning_launch/config/scenario_planning/lane_driving/behavior_planning/behavior_path_planner/autoware_behavior_path_static_obstacle_avoidance_module/static_obstacle_avoidance.param.yaml`.
 
 {{ json_to_markdown("planning/behavior_path_planner/autoware_behavior_path_static_obstacle_avoidance_module/schema/static_obstacle_avoidance.schema.json") }}
+
+
+## Executing-path recovery (BYD, unhitched vehicle)
+
+When a new or changed stationary outline intersects an approved, already shifting path,
+recovery first extends the hold and return interval. If necessary it increases the offset on
+the same side, within the existing shift, road-clearance and motion limits. A continuous
+quintic lateral transition shares the lane-change borrowing implementation's math. Recovery
+uses the full outline and swept tractor footprint, including targets rejected by normal shift
+line generation. It never changes borrowing side or transfers approval to another module.
+
+The six `avoidance.executing_path_recovery` parameters are declared with defaults, validated
+at startup and on updates, and mirrored in the package and launch YAML. The default search
+budget is 50 ms, return-extension limit 20 m relative to the original endpoint, longitudinal
+step 1 m, lateral step 0.1 m and input timeout 0.5 s. Disabling `enable` disables new searches,
+not collision-stop protection. The 0.5 rad/s steering-rate bound matches the current BYD
+vehicle command gate. Static recovery uses the tractor dimensions only; trailer operation
+requires separate articulated-vehicle validation.
+
+A recovered geometry owns the future return until completion: obsolete registered shift
+lines are retired and the generator cannot reintroduce them. Recovery output retains <=0.25 m
+sampling rather than being resampled at the ordinary 4 m interval. Its stationary forbidden
+polygons are also sent to drivable-area generation, independently of `avoid_margin`, so the
+path optimizer receives the same obstacle constraints. Upstream zero speeds and explicit RTC
+deactivation remain effective. Search timeout, stale input, moving blockers, invalid geometry
+or an infeasible continuation produce a STOP planning factor instead of an unsafe positive-speed
+path. `[STATIC_RECOVERY]` reports state, reason, UUID, original/planned return station and clearance.
+
+Run `test_executing_path_recovery` through colcon for recovery-core behavior; run
+`src/byd/obstacle_avoidance_limit_test/run_dual_avoidance_test.sh --config
+src/byd/obstacle_avoidance_limit_test/config/static_recovery.yaml` for the November 25 map
+closed-loop scenarios. An input-only bag crop and `run_campus_agv_replay.py --module static`
+exercise recorded inputs separately from closed-loop completion.

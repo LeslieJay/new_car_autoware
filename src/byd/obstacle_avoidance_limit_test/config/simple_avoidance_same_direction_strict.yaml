@@ -1,0 +1,13 @@
+synthetic_three_lane: true
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '2001', start_s: 55.0, goal_s: 145.0}
+speed: 1.0
+repeats: 1
+groups: [D]
+startup_timeout: 180
+release_after: 15.0
+strict_goal: true
+record_bag: false
+cases:
+  - {name: same_direction_left, distance: 37, lateral: -0.4, width: 3.2, require_borrow: true, borrow_lane: '2002'}

@@ -102,6 +102,10 @@ struct SimpleAvoidanceParameters
   double shifting_lateral_jerk{0.8};
   double min_shifting_speed{0.2};
   double return_distance_after_object{2.0};
+  bool enable_opposite_lane_borrowing{true};
+  double return_extension_step{1.0};
+  double max_return_extension_distance{20.0};
+  double planning_time_budget_ms{50.0};
   double target_lost_time_threshold{1.0};
   double target_hold_lateral_hysteresis{0.3};
   // Commit before the discrete shift-line start so replanning latency cannot turn an already
@@ -136,6 +140,8 @@ struct AvoidanceTarget
   double lateral_offset{0.0};
   double object_half_width{0.0};
   double object_half_length{0.0};
+  double longitudinal_center_offset{0.0};
+  double speed{0.0};
   std::string uuid;
   rclcpp::Time last_seen{};
 };
@@ -152,7 +158,7 @@ struct AvoidanceCompletionStatus
   double lateral_execution_threshold{0.05};
 };
 
-enum class AvoidanceLifecycleState { IDLE, CANDIDATE, COMMITTED, RETURNING };
+enum class AvoidanceLifecycleState { IDLE, CANDIDATE, COMMITTED, HOLD_OFFSET, RETURNING };
 
 inline const char * toString(const AvoidanceLifecycleState state)
 {
@@ -163,6 +169,8 @@ inline const char * toString(const AvoidanceLifecycleState state)
       return "CANDIDATE";
     case AvoidanceLifecycleState::COMMITTED:
       return "COMMITTED";
+    case AvoidanceLifecycleState::HOLD_OFFSET:
+      return "HOLD_OFFSET";
     case AvoidanceLifecycleState::RETURNING:
       return "RETURNING";
   }

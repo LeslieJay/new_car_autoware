@@ -1,0 +1,51 @@
+# Uses the November 25 map. Coordinates are derived from lane 3839, not hy_1031.
+map_dir: /home/nvidia/autoware_map/hy_2_5
+map_file: hy_1124_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '3839', start_s: 20.0, goal_s: 100.0}
+speed: 1.0
+repeats: 3
+groups: [A, C]
+startup_timeout: 180
+cases:
+  - {name: empty, kind: empty}
+  - name: recovery_grow
+    label: unknown
+    distance: 30.0
+    lateral: -0.7
+    length: 4.0
+    width: 1.8
+    event: grow_running
+    growth_at_advance: 26.5  # [m] from the start on straight lane 3839
+    grow_to: {anchor: rear, length: 20.0, width: 1.8}
+  - name: recovery_extra_shift
+    label: unknown
+    distance: 30.0
+    lateral: -0.7
+    length: 4.0
+    width: 1.8
+    event: grow_running
+    grow_to: {anchor: rear, length: 20.0, width: 4.0}
+  - name: recovery_no_solution
+    label: unknown
+    distance: 30.0
+    lateral: -0.7
+    event: grow_running
+    grow_to: {anchor: rear, length: 20.0, width: 12.0}
+  - name: recovery_release
+    label: unknown
+    distance: 30.0
+    lateral: -0.7
+    event: grow_running
+    grow_to: {anchor: rear, length: 20.0, width: 12.0}
+    release_after_growth: 8.0
+  - name: recovery_during_return
+    label: unknown
+    distance: 30.0
+    lateral: -0.7
+    length: 4.0
+    width: 1.8
+    event: grow_running
+    grow_on_return: true
+    grow_to: {anchor: rear, length: 20.0, width: 1.8}

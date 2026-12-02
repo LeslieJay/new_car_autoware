@@ -181,8 +181,8 @@ PathWithLaneId make_safe_stop_path(
     stopped_path.points.push_back(forward_stop_point);
   }
 
-  const auto ego_index = autoware::motion_utils::findNearestIndex(
-    stopped_path.points, odometry.pose.pose.position);
+  const auto ego_index =
+    autoware::motion_utils::findNearestIndex(stopped_path.points, odometry.pose.pose.position);
   const double initial_speed = std::abs(odometry.twist.twist.linear.x);
   double previous_speed = initial_speed;
   for (size_t i = ego_index; i < stopped_path.points.size(); ++i) {
@@ -190,10 +190,12 @@ PathWithLaneId make_safe_stop_path(
       0.0, autoware::motion_utils::calcSignedArcLength(
              stopped_path.points, odometry.pose.pose.position,
              stopped_path.points.at(i).point.pose.position));
-    const double kinematic_speed = std::sqrt(std::max(
-      0.0, initial_speed * initial_speed - 2.0 * max_safe_stop_deceleration * distance_from_ego));
+    const double kinematic_speed = std::sqrt(
+      std::max(
+        0.0, initial_speed * initial_speed - 2.0 * max_safe_stop_deceleration * distance_from_ego));
     const double requested_speed = std::max(
-      0.0, static_cast<double>(std::abs(stopped_path.points.at(i).point.longitudinal_velocity_mps)));
+      0.0,
+      static_cast<double>(std::abs(stopped_path.points.at(i).point.longitudinal_velocity_mps)));
     const double safe_speed = std::min({previous_speed, requested_speed, kinematic_speed});
     stopped_path.points.at(i).point.longitudinal_velocity_mps = safe_speed;
     previous_speed = safe_speed;
@@ -233,8 +235,7 @@ bool isLateralExecutionLagging(
     return false;
   }
   const double signed_error = expected_current_shift - actual_lateral_offset;
-  const double error_toward_target =
-    signed_error * (expected_current_shift > 0.0 ? 1.0 : -1.0);
+  const double error_toward_target = signed_error * (expected_current_shift > 0.0 ? 1.0 : -1.0);
   return error_toward_target > std::max(0.0, threshold);
 }
 
@@ -246,23 +247,15 @@ bool isWithinCommitmentWindow(
 
 ShiftLengthResult calcShiftLength(
   const AvoidanceTarget & target, const SimpleAvoidanceParameters & parameters,
-  const double ego_half_width)
+  const double ego_half_width, const std::optional<bool> shift_left)
 {
   ShiftLengthResult result;
-  // Use the object edge facing the reference path, not the far edge.
-  // |lateral_offset| + object_half_width overestimates when the object is wide and encroaches the
-  // path.
-  const double object_near_edge = target.lateral_offset >= 0.0
-                                    ? target.lateral_offset - target.object_half_width
-                                    : target.lateral_offset + target.object_half_width;
-  result.required_clearance =
-    std::max(0.0, std::abs(object_near_edge)) + ego_half_width + parameters.lateral_margin;
-
-  if (target.lateral_offset >= 0.0) {
-    result.requested_shift_length = -result.required_clearance;
-  } else {
-    result.requested_shift_length = result.required_clearance;
-  }
+  const double clearance = ego_half_width + parameters.lateral_margin;
+  result.requested_shift_length =
+    shift_left.value_or(target.lateral_offset < 0.0)
+      ? std::max(0.0, target.lateral_offset + target.object_half_width + clearance)
+      : std::min(0.0, target.lateral_offset - target.object_half_width - clearance);
+  result.required_clearance = std::abs(result.requested_shift_length);
   result.shift_length = result.requested_shift_length;
 
   if (std::abs(result.shift_length) > parameters.max_shift_length) {
@@ -293,13 +286,30 @@ FeasibilityResult checkFeasibility(
   result.required_start_distance_before_front = std::max(
     parameters.avoidance_start_distance_before_object_front,
     parameters.longitudinal_margin_before_object_front + result.transition_distance);
-  result.dist_to_avoid_start = target.longitudinal_distance - target.object_half_length -
-                               result.required_start_distance_before_front;
-  result.dist_to_shift_end = result.dist_to_avoid_start + result.transition_distance;
-  result.dist_to_obstacle = target.longitudinal_distance - target.object_half_length -
-                            parameters.longitudinal_margin_before_object_front;
+  const double obstacle_front = target.longitudinal_distance - target.object_half_length;
+  result.dist_to_obstacle = obstacle_front - parameters.longitudinal_margin_before_object_front;
+  result.dist_to_avoid_start = std::min(
+    obstacle_front - parameters.avoidance_start_distance_before_object_front,
+    result.dist_to_obstacle - result.transition_distance);
+  // When transition distance dictates the start, adding it back can round a few
+  // ULPs past the limit. Both quantities come from the same clearance constraint.
+  result.dist_to_shift_end =
+    std::min(result.dist_to_obstacle, result.dist_to_avoid_start + result.transition_distance);
 
-  if (result.dist_to_avoid_start <= 0.0 || result.dist_to_shift_end > result.dist_to_obstacle) {
+  if (result.dist_to_avoid_start <= 0.0) {
+    // Low-speed campus driving: compress the transition distance down to the available
+    // longitudinal space (no shorter than min_shifting_distance) instead of rejecting the
+    // maneuver solely because the jerk-based distance exceeds the remaining gap.
+    constexpr double minimum_start_lead = 0.1;
+    if (result.dist_to_obstacle >= result.min_shifting_distance + minimum_start_lead) {
+      result.transition_distance = std::max(
+        result.min_shifting_distance,
+        std::min(result.transition_distance, result.dist_to_obstacle - minimum_start_lead));
+      result.dist_to_avoid_start = result.dist_to_obstacle - result.transition_distance;
+      result.dist_to_shift_end = result.dist_to_obstacle;
+      result.reason = InfeasibleReason::NONE;
+      return result;
+    }
     result.reason = InfeasibleReason::INSUFFICIENT_DISTANCE;
     return result;
   }

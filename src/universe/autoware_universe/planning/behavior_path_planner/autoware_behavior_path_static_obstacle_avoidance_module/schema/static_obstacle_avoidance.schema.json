@@ -18,13 +18,21 @@
         },
         "path_generation_method": {
           "type": "string",
-          "enum": ["shift_line_base", "optimization_base", "both"],
+          "enum": [
+            "shift_line_base",
+            "optimization_base",
+            "both"
+          ],
           "description": "Path generation method.",
           "default": "shift_line_base"
         },
         "use_lane_type": {
           "type": "string",
-          "enum": ["current_lane", "same_direction_lane", "opposite_direction_lane"],
+          "enum": [
+            "current_lane",
+            "same_direction_lane",
+            "opposite_direction_lane"
+          ],
           "description": "Drivable lane configuration.",
           "default": "opposite_direction_lane"
         },
@@ -84,7 +92,11 @@
                       "default": 0.7
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -152,7 +164,11 @@
                       "default": 0.7
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -220,7 +236,11 @@
                       "default": 0.7
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -288,7 +308,11 @@
                       "default": 0.7
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -356,7 +380,11 @@
                       "default": -0.2
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -424,7 +452,11 @@
                       "default": 0.5
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -492,7 +524,11 @@
                       "default": 0.3
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -560,7 +596,11 @@
                       "default": 0.5
                     }
                   },
-                  "required": ["soft_margin", "hard_margin", "hard_margin_for_parked_vehicle"],
+                  "required": [
+                    "soft_margin",
+                    "hard_margin",
+                    "hard_margin_for_parked_vehicle"
+                  ],
                   "additionalProperties": false
                 },
                 "envelope_buffer_margin": {
@@ -773,7 +813,9 @@
                   "default": 0.5
                 }
               },
-              "required": ["th_overhang_distance"],
+              "required": [
+                "th_overhang_distance"
+              ],
               "additionalProperties": false
             },
             "parked_vehicle": {
@@ -803,7 +845,11 @@
               "properties": {
                 "policy": {
                   "type": "string",
-                  "enum": ["auto", "manual", "ignore"],
+                  "enum": [
+                    "auto",
+                    "manual",
+                    "ignore"
+                  ],
                   "description": "Ego behavior policy for ambiguous vehicle.",
                   "default": "true"
                 },
@@ -826,7 +872,10 @@
                       "default": 1.0
                     }
                   },
-                  "required": ["th_stopped_time", "th_moving_distance"],
+                  "required": [
+                    "th_stopped_time",
+                    "th_moving_distance"
+                  ],
                   "additionalProperties": false
                 },
                 "ignore_area": {
@@ -841,7 +890,9 @@
                           "default": 100.0
                         }
                       },
-                      "required": ["front_distance"],
+                      "required": [
+                        "front_distance"
+                      ],
                       "additionalProperties": false
                     },
                     "crosswalk": {
@@ -858,11 +909,17 @@
                           "default": 30.0
                         }
                       },
-                      "required": ["front_distance", "behind_distance"],
+                      "required": [
+                        "front_distance",
+                        "behind_distance"
+                      ],
                       "additionalProperties": false
                     }
                   },
-                  "required": ["traffic_light", "crosswalk"],
+                  "required": [
+                    "traffic_light",
+                    "crosswalk"
+                  ],
                   "additionalProperties": false
                 },
                 "wait_and_see": {
@@ -870,7 +927,10 @@
                   "properties": {
                     "target_behaviors": {
                       "type": "array",
-                      "default": ["MERGING", "DEVIATING"],
+                      "default": [
+                        "MERGING",
+                        "DEVIATING"
+                      ],
                       "description": "This module doesn't avoid these behaviors vehicle until it gets closer than threshold."
                     },
                     "th_closest_distance": {
@@ -879,11 +939,19 @@
                       "description": "Threshold to check whether the ego gets close enough the ambiguous vehicle."
                     }
                   },
-                  "required": ["target_behaviors", "th_closest_distance"],
+                  "required": [
+                    "target_behaviors",
+                    "th_closest_distance"
+                  ],
                   "additionalProperties": false
                 }
               },
-              "required": ["policy", "condition", "ignore_area", "wait_and_see"],
+              "required": [
+                "policy",
+                "condition",
+                "ignore_area",
+                "wait_and_see"
+              ],
               "additionalProperties": false
             },
             "avoidance_for_parking_violation_vehicle": {
@@ -891,7 +959,11 @@
               "properties": {
                 "policy": {
                   "type": "string",
-                  "enum": ["auto", "manual", "ignore"],
+                  "enum": [
+                    "auto",
+                    "manual",
+                    "ignore"
+                  ],
                   "description": "Ego behavior policy for parking violation vehicle.",
                   "default": "ignore"
                 },
@@ -905,11 +977,16 @@
                       "minimum": 0.0
                     }
                   },
-                  "required": ["th_road_border_distance"],
+                  "required": [
+                    "th_road_border_distance"
+                  ],
                   "additionalProperties": false
                 }
               },
-              "required": ["policy", "condition"],
+              "required": [
+                "policy",
+                "condition"
+              ],
               "additionalProperties": false
             },
             "avoidance_for_adjacent_lane_stop_vehicle": {
@@ -917,12 +994,18 @@
               "properties": {
                 "policy": {
                   "type": "string",
-                  "enum": ["auto", "manual", "ignore"],
+                  "enum": [
+                    "auto",
+                    "manual",
+                    "ignore"
+                  ],
                   "description": "Ego behavior policy for adjacent lane stop vehicle.",
                   "default": "auto"
                 }
               },
-              "required": ["policy"],
+              "required": [
+                "policy"
+              ],
               "additionalProperties": false
             },
             "intersection": {
@@ -934,7 +1017,9 @@
                   "default": 0.349
                 }
               },
-              "required": ["yaw_deviation"],
+              "required": [
+                "yaw_deviation"
+              ],
               "additionalProperties": false
             },
             "freespace": {
@@ -949,11 +1034,15 @@
                       "default": 5.0
                     }
                   },
-                  "required": ["th_stopped_time"],
+                  "required": [
+                    "th_stopped_time"
+                  ],
                   "additionalProperties": false
                 }
               },
-              "required": ["condition"],
+              "required": [
+                "condition"
+              ],
               "additionalProperties": false
             }
           },
@@ -1118,7 +1207,10 @@
             },
             "extended_polygon_policy": {
               "type": "string",
-              "enum": ["rectangle", "along_path"],
+              "enum": [
+                "rectangle",
+                "along_path"
+              ],
               "description": "See https://github.com/autowarefoundation/autoware_universe/pull/6336.",
               "default": "along_path"
             },
@@ -1319,7 +1411,10 @@
                       "default": 3.0
                     }
                   },
-                  "required": ["enable", "buffer"],
+                  "required": [
+                    "enable",
+                    "buffer"
+                  ],
                   "additionalProperties": false
                 },
                 "traffic_light": {
@@ -1336,15 +1431,69 @@
                       "default": 3.0
                     }
                   },
-                  "required": ["enable", "buffer"],
+                  "required": [
+                    "enable",
+                    "buffer"
+                  ],
                   "additionalProperties": false
                 }
               },
-              "required": ["goal", "traffic_light"],
+              "required": [
+                "goal",
+                "traffic_light"
+              ],
+              "additionalProperties": false
+            },
+            "executing_path_recovery": {
+              "type": "object",
+              "description": "Continuation of an already approved, shifting avoidance maneuver after obstacle geometry changes.",
+              "properties": {
+                "enable": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Enable delayed-return candidate search; collision stop protection remains active."
+                },
+                "max_return_extension_distance": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 100,
+                  "default": 20.0,
+                  "description": "Maximum extension from original return endpoint [m]."
+                },
+                "return_extension_step": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "default": 1.0,
+                  "description": "Return endpoint search step [m], at most max_return_extension_distance."
+                },
+                "lateral_search_step": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "default": 0.1,
+                  "description": "Same-side offset search step [m]."
+                },
+                "max_planning_time_ms": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "default": 50.0,
+                  "description": "Per-cycle search and validation budget [ms]."
+                },
+                "data_timeout": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "default": 0.5,
+                  "description": "Maximum perception and odometry age [s]."
+                }
+              },
               "additionalProperties": false
             }
           },
-          "required": ["lateral", "longitudinal", "return_dead_line"],
+          "required": [
+            "lateral",
+            "longitudinal",
+            "return_dead_line"
+          ],
           "additionalProperties": false
         },
         "stop": {
@@ -1361,7 +1510,10 @@
               "default": 1.0
             }
           },
-          "required": ["max_distance", "stop_buffer"],
+          "required": [
+            "max_distance",
+            "stop_buffer"
+          ],
           "additionalProperties": false
         },
         "yield": {
@@ -1383,7 +1535,11 @@
               "default": "false"
             }
           },
-          "required": ["enable", "enable_during_shifting", "enable_signalling_during_yield"],
+          "required": [
+            "enable",
+            "enable_during_shifting",
+            "enable_signalling_during_yield"
+          ],
           "additionalProperties": false
         },
         "cancel": {
@@ -1405,7 +1561,9 @@
               }
             }
           },
-          "required": ["enable"],
+          "required": [
+            "enable"
+          ],
           "additionalProperties": false
         },
         "policy": {
@@ -1413,25 +1571,37 @@
           "properties": {
             "detection_reliability": {
               "type": "string",
-              "enum": ["reliable", "not_enough"],
+              "enum": [
+                "reliable",
+                "not_enough"
+              ],
               "description": "policy for module behavior. select 'reliable' or 'not_enough'. 'reliable': this module fully trusts the perception results and makes all decisions automatically.  'not_enough': because the perception results are not fully reliable, the system waits for the operator's judgment in situations where long-range perception is required.",
               "default": "reliable"
             },
             "make_approval_request": {
               "type": "string",
-              "enum": ["per_shift_line", "per_avoidance_maneuver"],
+              "enum": [
+                "per_shift_line",
+                "per_avoidance_maneuver"
+              ],
               "description": "policy for rtc request. select `per_shift_line` or `per_avoidance_maneuver`. `per_shift_line`: request approval for each shift line. `per_avoidance_maneuver`: request approval for avoidance maneuver (avoid + return).",
               "default": "per_shift_line"
             },
             "deceleration": {
               "type": "string",
-              "enum": ["reliable", "best_effort"],
+              "enum": [
+                "reliable",
+                "best_effort"
+              ],
               "description": "policy for vehicle slow down behavior. select `best_effort` or `reliable`. `best_effort`: slow down deceleration & jerk are limited by constraints but there is a possibility that the vehicle can't stop in front of the vehicle. `reliable`: insert stop or slow down point with ignoring decel/jerk constraints. make it possible to increase chance to avoid but uncomfortable deceleration maybe happen.",
               "default": "best_effort"
             },
             "lateral_margin": {
               "type": "string",
-              "enum": ["reliable", "best_effort"],
+              "enum": [
+                "reliable",
+                "best_effort"
+              ],
               "description": "policy for voidance lateral margin. select `best_effort` or `reliable`. `best_effort`: output avoidance path with shorten lateral margin when there is no enough longitudinal margin to avoid. `reliable`: module output avoidance path with safe (rtc cooperate) state only when the vehicle can avoid with expected lateral margin.",
               "default": "best_effort"
             },
@@ -1441,7 +1611,9 @@
               "default": "true"
             }
           },
-          "required": ["make_approval_request"],
+          "required": [
+            "make_approval_request"
+          ],
           "additionalProperties": false
         },
         "constraints": {
@@ -1453,12 +1625,20 @@
                 "velocity": {
                   "type": "array",
                   "description": "Velocity array to decide current lateral accel/jerk limit.",
-                  "default": [1.0, 1.38, 11.1]
+                  "default": [
+                    1.0,
+                    1.38,
+                    11.1
+                  ]
                 },
                 "max_accel_values": {
                   "type": "array",
                   "description": "Avoidance path gets sharp up to this accel limit when there is not enough distance from ego.",
-                  "default": [0.5, 0.5, 0.5]
+                  "default": [
+                    0.5,
+                    0.5,
+                    0.5
+                  ]
                 },
                 "min_jerk_values": {
                   "type": "object",
@@ -1466,24 +1646,44 @@
                     "avoid": {
                       "type": "array",
                       "description": "Minimum lateral jerk constraint when laterally shifting to avoid an obstacle.",
-                      "default": [0.2, 0.2, 0.2]
+                      "default": [
+                        0.2,
+                        0.2,
+                        0.2
+                      ]
                     },
                     "return": {
                       "type": "array",
                       "description": "Minimum lateral jerk constraint when laterally shifting to return to the original lane.",
-                      "default": [0.2, 0.2, 0.2]
+                      "default": [
+                        0.2,
+                        0.2,
+                        0.2
+                      ]
                     }
                   },
-                  "required": ["avoid", "return"],
+                  "required": [
+                    "avoid",
+                    "return"
+                  ],
                   "additionalProperties": false
                 },
                 "max_jerk_values": {
                   "type": "array",
                   "description": "Avoidance path gets sharp up to this jerk limit when there is not enough distance from ego.",
-                  "default": [1.0, 1.0, 1.0]
+                  "default": [
+                    1.0,
+                    1.0,
+                    1.0
+                  ]
                 }
               },
-              "required": ["velocity", "max_accel_values", "min_jerk_values", "max_jerk_values"],
+              "required": [
+                "velocity",
+                "max_accel_values",
+                "min_jerk_values",
+                "max_jerk_values"
+              ],
               "additionalProperties": false
             },
             "longitudinal": {
@@ -1531,7 +1731,10 @@
               "additionalProperties": false
             }
           },
-          "required": ["lateral", "longitudinal"],
+          "required": [
+            "lateral",
+            "longitudinal"
+          ],
           "additionalProperties": false
         },
         "shift_line_pipeline": {
@@ -1570,7 +1773,9 @@
               "additionalProperties": false
             }
           },
-          "required": ["trim"],
+          "required": [
+            "trim"
+          ],
           "additionalProperties": false
         },
         "debug": {
@@ -1663,14 +1868,20 @@
               "$ref": "#/definitions/behavior_path_static_obstacle_avoidance_module"
             }
           },
-          "required": ["avoidance"],
+          "required": [
+            "avoidance"
+          ],
           "additionalProperties": false
         }
       },
-      "required": ["ros__parameters"],
+      "required": [
+        "ros__parameters"
+      ],
       "additionalProperties": false
     }
   },
-  "required": ["/**"],
+  "required": [
+    "/**"
+  ],
   "additionalProperties": false
 }

@@ -1,0 +1,55 @@
+map_dir: /home/nvidia/autoware_map/hy_1031
+map_file: hy_1031_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '907', start_s: 55.0, goal_s: 160.0}
+speed: 1.0
+repeats: 3
+groups: [D]
+startup_timeout: 180
+release_after: 15.0
+cases:
+  - {name: empty, kind: empty}
+  - {name: own_lane, distance: 37.0, lateral: -0.4, width: 1.0, expected_side: none}
+  - {name: opposite_disabled, distance: 37.0, lateral: -0.4, width: 2.8, enable_opposite_lane_borrowing: false, expect_stop: true}
+  - name: opposite_occupied
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    expect_stop: true
+    secondary: {distance: 39.0, lateral: 4.5}
+  - {name: borrow, distance: 37.0, lateral: -0.4, width: 2.8, require_borrow: true}
+  - {name: borrow_slow, distance: 37.0, lateral: -0.4, width: 2.8, speed: 0.5, require_borrow: true}
+  - {name: borrow_fast, distance: 40.0, lateral: -0.4, width: 2.8, speed: 2.0, require_borrow: true}
+  - name: delay_before_return
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    event: add_running
+    event_after_running: 4.0
+    required_simple_phase: HOLD_OFFSET
+    secondary: {distance: 47.0, lateral: -0.4, width: 2.8}
+    require_borrow: true
+    require_delayed_return: true
+  - name: delay_during_return
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    event: add_running
+    add_on_return: true
+    required_simple_phase: RETURNING
+    secondary: {distance: 49.0, lateral: -0.4, width: 2.8}
+    require_borrow: true
+    require_delayed_return: true
+  - name: opposing_vehicle
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    secondary: {distance: 69.0, lateral: 4.5, speed: 0.5, reverse: true}
+  - name: blocked_then_released
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    event: release_secondary
+    secondary: {distance: 40.0, lateral: 4.5}
+    require_borrow: true

@@ -105,7 +105,7 @@ def make_dummy_object(
     cov[35] = (5.0 * math.pi / 180.0) ** 2
     msg.initial_state.pose_covariance.covariance = cov
 
-    msg.initial_state.twist_covariance.twist.linear.x = velocity
+    msg.initial_state.twist_covariance.twist.linear.x = float(velocity)
     msg.initial_state.accel_covariance.accel.linear.x = 0.0
 
     msg.max_velocity = 33.3

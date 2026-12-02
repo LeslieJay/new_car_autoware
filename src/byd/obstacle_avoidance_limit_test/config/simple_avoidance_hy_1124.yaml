@@ -1,0 +1,20 @@
+map_dir: /home/nvidia/autoware_map/hy_2_5
+map_file: hy_1124_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '3839', start_s: 100.0, goal_s: 205.0}
+speed: 1.0
+repeats: 3
+groups: [D]
+startup_timeout: 180
+release_after: 15.0
+strict_goal: true
+record_bag: false
+cases:
+  - {name: empty, kind: empty}
+  - {name: own_lane, distance: 55, lateral: -0.4, width: 1.0, expected_side: none}
+  - {name: borrow_24, distance: 55, lateral: -0.4, width: 2.4, require_borrow: true, borrow_lane: "3838"}
+  - {name: borrow_28, distance: 55, lateral: -0.4, width: 2.8, require_borrow: true, borrow_lane: "3838"}
+  - {name: borrow_32, distance: 55, lateral: -0.4, width: 3.2, require_borrow: true, borrow_lane: "3838"}
+  - {name: disabled, distance: 55, lateral: -0.4, width: 2.8, enable_opposite_lane_borrowing: false, expect_stop: true}
+  - {name: occupied, distance: 55, lateral: -0.4, width: 2.8, secondary: {distance: 55, lateral: 4.2}, expect_stop: true}

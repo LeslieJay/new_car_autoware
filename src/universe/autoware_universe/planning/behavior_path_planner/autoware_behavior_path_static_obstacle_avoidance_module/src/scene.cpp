@@ -158,6 +158,8 @@ AvoidanceState StaticObstacleAvoidanceModule::getCurrentModuleState(
     data.target_objects.begin(), data.target_objects.end(),
     [this](const auto & o) { return !helper_->isAbsolutelyNotAvoidable(o); });
 
+  if (executing_recovery_.active()) return AvoidanceState::RUNNING;
+
   if (has_avoidance_target) {
     return AvoidanceState::RUNNING;
   }
@@ -1196,7 +1198,7 @@ BehaviorModuleOutput StaticObstacleAvoidanceModule::plan()
   resetPathCandidate();
   resetPathReference();
 
-  updatePathShifter(data.safe_shift_line);
+  if (!executing_recovery_.active()) updatePathShifter(data.safe_shift_line);
 
   if (data.state == AvoidanceState::SUCCEEDED) {
     removeRegisteredShiftLines(State::SUCCEEDED);
@@ -1208,7 +1210,7 @@ BehaviorModuleOutput StaticObstacleAvoidanceModule::plan()
     return getPreviousModuleOutput();
   }
 
-  if (data.yield_required) {
+  if (data.yield_required && !executing_recovery_.active()) {
     removeRegisteredShiftLines(State::FAILED);
   }
 
@@ -1222,8 +1224,32 @@ BehaviorModuleOutput StaticObstacleAvoidanceModule::plan()
   const auto success_linear_path_generation =
     path_shifter_.generate(&linear_shift_path, true, SHIFT_TYPE::LINEAR);
 
-  // set previous data
-  if (success_spline_path_generation && success_linear_path_generation) {
+  applyExecutingRecovery(spline_shift_path);
+  if (executing_recovery_.active()) {
+    linear_shift_path = spline_shift_path;
+    if (!isSafePath(spline_shift_path, debug_data_)) {
+      recovery_result_.state = static_recovery::State::BLOCKED;
+      recovery_result_.reason = "surrounding_safety_check_failed";
+      recovery_result_.stop_distance = 0.0;
+    }
+  }
+
+  // History and shift-line indices use the PathShifter reference sampling.
+  // Keep the dense, checked spline for publication and collision checking.
+  bool recovery_history_valid = true;
+  if (recovery_engaged_) {
+    recovery_history_valid =
+      helper_->setPreviousRecoveryPath(path_shifter_.getReferencePath(), spline_shift_path);
+    if (recovery_history_valid) {
+      linear_shift_path = helper_->getPreviousLinearShiftPath();
+    } else {
+      recovery_result_.state = static_recovery::State::BLOCKED;
+      recovery_result_.reason = "invalid_recovery_history";
+      recovery_result_.stop_distance = 0.0;
+      avoid_data_.safe = false;
+      safe_ = false;
+    }
+  } else if (success_spline_path_generation && success_linear_path_generation) {
     helper_->setPreviousLinearShiftPath(linear_shift_path);
     helper_->setPreviousSplineShiftPath(spline_shift_path);
     helper_->setPreviousReferencePath(path_shifter_.getReferencePath());
@@ -1233,20 +1259,24 @@ BehaviorModuleOutput StaticObstacleAvoidanceModule::plan()
 
   BehaviorModuleOutput output;
 
-  // turn signal
-  {
-    output.turn_signal_info = getTurnSignal(spline_shift_path, linear_shift_path);
-  }
+  output.turn_signal_info = recovery_history_valid
+                              ? getTurnSignal(spline_shift_path, linear_shift_path)
+                              : getPreviousModuleOutput().turn_signal_info;
 
-  // sparse resampling for computational cost
-  {
+  // Recovery is already sampled at <=0.25 m and checked with swept vehicle footprints.
+  // Do not spline-resample the verified geometry back into a conflicting obstacle.
+  if (!recovery_engaged_) {
     spline_shift_path.path = utils::resamplePathWithSpline(
-      spline_shift_path.path, parameters_->resample_interval_for_output);
+      spline_shift_path.path,
+      recovery_result_.blocked() ? 0.25 : parameters_->resample_interval_for_output);
   }
 
   // update output data
   {
     updateEgoBehavior(data, spline_shift_path);
+    applyRecoveryStop(spline_shift_path);
+    if (recovery_engaged_ || recovery_result_.blocked())
+      updateRegisteredRTCStatus(spline_shift_path.path);
     updateMarker(output, avoid_data_, path_shifter_, debug_data_);
   }
 
@@ -1294,6 +1324,9 @@ BehaviorModuleOutput StaticObstacleAvoidanceModule::plan()
         utils::static_obstacle_avoidance::generateObstaclePolygonsForDrivableArea(
           clip_objects_, parameters_, planner_data_->parameters.vehicle_width / 2.0);
     }
+
+    if (recovery_engaged_ || recovery_result_.blocked())
+      appendRecoveryObstacles(current_drivable_area_info, output.path);
 
     output.drivable_area_info = utils::combineDrivableAreaInfo(
       current_drivable_area_info, getPreviousModuleOutput().drivable_area_info);
@@ -1537,9 +1570,10 @@ bool StaticObstacleAvoidanceModule::isValidShiftLine(
       const size_t start_idx = shift_line.start_idx;
       const size_t end_idx = shift_line.end_idx;
 
-      if (is_return_shift(
-            shift_line.start_shift_length, shift_line.end_shift_length,
-            parameters_->lateral_small_shift_threshold)) {
+      if (
+        is_return_shift(
+          shift_line.start_shift_length, shift_line.end_shift_length,
+          parameters_->lateral_small_shift_threshold)) {
         continue;
       }
 
@@ -1617,9 +1651,10 @@ bool StaticObstacleAvoidanceModule::is_operator_approval_required(
   }
 
   const auto shift_line = avoid_data_.new_shift_line.back();
-  if (is_return_shift(
-        shift_line.start_shift_length, shift_line.end_shift_length,
-        parameters_->lateral_small_shift_threshold)) {
+  if (
+    is_return_shift(
+      shift_line.start_shift_length, shift_line.end_shift_length,
+      parameters_->lateral_small_shift_threshold)) {
     return false;
   }
 
@@ -1707,6 +1742,13 @@ void StaticObstacleAvoidanceModule::updateData()
   // update ego behavior.
   fillEgoStatus(avoid_data_, debug_data_);
 
+  if (executing_recovery_.active()) {
+    avoid_data_.safe_shift_line.clear();
+    avoid_data_.new_shift_line.clear();
+    avoid_data_.yield_required = false;
+    avoid_data_.state = AvoidanceState::RUNNING;
+  }
+
   // update debug data.
   fillDebugData(avoid_data_, debug_data_);
 
@@ -1749,6 +1791,11 @@ void StaticObstacleAvoidanceModule::processOnExit()
 
 void StaticObstacleAvoidanceModule::initVariables()
 {
+  executing_recovery_.reset();
+  recovery_result_ = {};
+  recovery_engaged_ = false;
+  recovery_observations_.clear();
+  recovery_observation_stamp_ = -1.0;
   helper_->reset();
   generator_.reset();
   path_shifter_ = PathShifter{};

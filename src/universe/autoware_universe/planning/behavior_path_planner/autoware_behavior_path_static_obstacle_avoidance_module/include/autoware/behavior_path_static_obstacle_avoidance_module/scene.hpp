@@ -70,6 +70,8 @@ public:
   std::shared_ptr<AvoidanceDebugMsgArray> get_debug_msg_array() const;
 
 private:
+  friend class RecoveryHistoryTestAccess;
+
   ModuleStatus setInitState() const override { return ModuleStatus::WAITING_APPROVAL; };
 
   /**
@@ -173,7 +175,8 @@ private:
           left_shift.uuid, false, State::RUNNING, start_distance, finish_distance, clock_->now());
       } else {
         rtc_interface_ptr_map_.at("left")->updateCooperateStatus(
-          left_shift.uuid, true, State::RUNNING, start_distance, finish_distance, clock_->now());
+          left_shift.uuid, !recovery_result_.blocked(), State::RUNNING, start_distance,
+          finish_distance, clock_->now());
       }
 
       if (finish_distance > -1.0) {
@@ -202,7 +205,8 @@ private:
           right_shift.uuid, false, State::RUNNING, start_distance, finish_distance, clock_->now());
       } else {
         rtc_interface_ptr_map_.at("right")->updateCooperateStatus(
-          right_shift.uuid, true, State::RUNNING, start_distance, finish_distance, clock_->now());
+          right_shift.uuid, !recovery_result_.blocked(), State::RUNNING, start_distance,
+          finish_distance, clock_->now());
       }
 
       if (finish_distance > -1.0) {
@@ -448,6 +452,22 @@ private:
 
   auto getTurnSignal(const ShiftedPath & spline_shift_path, const ShiftedPath & linear_shift_path)
     -> TurnSignalInfo;
+
+  void applyExecutingRecovery(ShiftedPath & path);
+  void commitRecoveryState(const ShiftedPath & path, const static_recovery::Result & result);
+  void applyRecoveryStop(ShiftedPath & path) const;
+  void appendRecoveryObstacles(DrivableAreaInfo & area, const PathWithLaneId & path) const;
+  static_recovery::ExecutingPathRecovery executing_recovery_;
+  static_recovery::Result recovery_result_;
+  struct RecoveryObservation
+  {
+    geometry_msgs::msg::Point position;
+    double first{}, last{};
+    size_t count{};
+  };
+  std::unordered_map<std::string, RecoveryObservation> recovery_observations_;
+  double recovery_observation_stamp_{-1.0};
+  bool recovery_engaged_{false};
 
   // post process
 

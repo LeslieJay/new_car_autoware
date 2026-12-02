@@ -16,7 +16,7 @@ from launch.launch_description_sources import (
     FrontendLaunchDescriptionSource,
     PythonLaunchDescriptionSource,
 )
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -140,16 +140,9 @@ def _launch_everything(context: LaunchContext):
         IncludeLaunchDescription(
             FrontendLaunchDescriptionSource(autoware_launch),
             launch_arguments={
-                "rviz": LaunchConfiguration("enable_rviz"),
                 "avoidance_by_lane_change_profile": LaunchConfiguration(
                     "avoidance_by_lane_change_profile"
                 ),
-                "launch_static_obstacle_avoidance": LaunchConfiguration(
-                    "launch_static_obstacle_avoidance"
-                ),
-                "launch_simple_avoidance": LaunchConfiguration("launch_simple_avoidance"),
-                "launch_simple_lc_avoidance": LaunchConfiguration("launch_simple_lc_avoidance"),
-                "launch_sensing_driver": "false",
                 # Keep the localization point-cloud filters beside the LiDAR
                 # publisher so the full cloud does not cross a DDS process boundary.
                 "localization_pointcloud_container_name": "/rslidar_container",
@@ -254,22 +247,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "avoidance_by_lane_change_profile",
                 default_value="campus_agv",
-                description="Lane-change avoidance profile",
-            ),
-            DeclareLaunchArgument(
-                "launch_static_obstacle_avoidance",
-                default_value="true",
-                description="Enable static obstacle avoidance",
-            ),
-            DeclareLaunchArgument(
-                "launch_simple_avoidance",
-                default_value="false",
-                description="Enable simple avoidance",
-            ),
-            DeclareLaunchArgument(
-                "launch_simple_lc_avoidance",
-                default_value="false",
-                description="Enable simple lane-change avoidance",
+                description="Avoidance by lane change parameter profile",
             ),
             DeclareLaunchArgument(
                 "log_level",
@@ -280,11 +258,6 @@ def generate_launch_description():
                 "log_root",
                 default_value="/mnt/driving_recorder",
                 description="Root directory for launch log output",
-            ),
-            DeclareLaunchArgument(
-                "enable_rviz",
-                default_value="true",
-                description="Launch RViz inside autoware.launch.xml",
             ),
             DeclareLaunchArgument(
                 "driver_respawn",

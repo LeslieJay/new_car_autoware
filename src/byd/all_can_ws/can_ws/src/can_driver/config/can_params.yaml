@@ -31,6 +31,7 @@ can_node:
     deceleration_step_counts_per_mps2: 17.25
 
     # 0x201 command conversion. Defaults preserve the existing wire values.
+    speed_upper_bound: 2000  # ±2000 counts at 1000 counts/(m/s) limits |v| to 2 m/s.
     speed_command_scale_forward: 1000.0
     speed_command_scale_reverse: 1000.0
     speed_command_offset_forward: 0.0

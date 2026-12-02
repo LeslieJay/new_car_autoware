@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "borrow_sources.hpp"
+
 #include "autoware/behavior_path_simple_avoidance_module/scene.hpp"
 
 #include "autoware/behavior_path_lane_change_module/utils/utils.hpp"
 #include "autoware/behavior_path_planner_common/marker_utils/utils.hpp"
 #include "autoware/behavior_path_planner_common/utils/drivable_area_expansion/static_drivable_area.hpp"
 #include "autoware/behavior_path_planner_common/utils/path_safety_checker/objects_filtering.hpp"
+#include "autoware/behavior_path_planner_common/utils/path_shifter/lateral_segment.hpp"
 #include "autoware/behavior_path_planner_common/utils/path_utils.hpp"
 #include "autoware/behavior_path_planner_common/utils/utils.hpp"
 #include "autoware/behavior_path_simple_avoidance_module/utils.hpp"
@@ -26,6 +29,7 @@
 #include <autoware_utils/geometry/boost_geometry.hpp>
 #include <autoware_utils/geometry/geometry.hpp>
 #include <autoware_utils_uuid/uuid_helper.hpp>
+#include <tf2/utils.hpp>
 
 #include <boost/geometry/algorithms/convex_hull.hpp>
 #include <boost/geometry/algorithms/correct.hpp>
@@ -38,6 +42,7 @@
 #include <boost/geometry/index/rtree.hpp>
 
 #include <lanelet2_core/primitives/LineString.h>
+#include <lanelet2_routing/RoutingGraph.h>
 
 #include <algorithm>
 #include <chrono>
@@ -355,19 +360,21 @@ std::optional<OriginalRoadBoundaries> makeOriginalRoadBoundaries(
 {
   OriginalRoadBoundaries boundaries;
   if (!lanelets.empty()) {
-    const auto append_side = [](
-                               autoware_utils::LineString2d & output,
-                               const lanelet::ConstLanelets & sequence, const bool use_left) {
-      for (const auto & lanelet : sequence) {
-        appendLaneletBoundary(output, use_left ? lanelet.leftBound() : lanelet.rightBound());
+    for (const auto & source : lanelets) {
+      auto left = source.leftBound();
+      auto right = source.rightBound();
+      for (const auto & neighbor : adjacent_lanelets) {
+        if (adjacent_lane_is_left == true && neighbor.rightBound().id() == left.id()) {
+          left = neighbor.leftBound();
+          break;
+        }
+        if (adjacent_lane_is_left == false && neighbor.leftBound().id() == right.id()) {
+          right = neighbor.rightBound();
+          break;
+        }
       }
-    };
-    if (!adjacent_lanelets.empty() && adjacent_lane_is_left.has_value()) {
-      append_side(boundaries.left, *adjacent_lane_is_left ? adjacent_lanelets : lanelets, true);
-      append_side(boundaries.right, *adjacent_lane_is_left ? lanelets : adjacent_lanelets, false);
-    } else {
-      append_side(boundaries.left, lanelets, true);
-      append_side(boundaries.right, lanelets, false);
+      appendLaneletBoundary(boundaries.left, left);
+      appendLaneletBoundary(boundaries.right, right);
     }
     boundaries.from_lanelets = true;
   } else {
@@ -703,14 +710,8 @@ void logPassThroughDetails(
 bool isConditionalStopReason(const InfeasibleReason reason)
 {
   switch (reason) {
-    case InfeasibleReason::NO_ROOM:
-    case InfeasibleReason::INSUFFICIENT_DISTANCE:
     case InfeasibleReason::TRAILER_COLLISION:
-    case InfeasibleReason::ROAD_BOUNDARY:
-    case InfeasibleReason::FOOTPRINT_OUT_OF_BOUNDARY:
-    case InfeasibleReason::NO_ADJACENT_LANE:
     case InfeasibleReason::ADJACENT_LANE_OCCUPIED:
-    case InfeasibleReason::VEHICLE_COLLISION:
     case InfeasibleReason::ARTICULATION_LIMIT:
       return true;
     default:
@@ -742,14 +743,26 @@ void SimpleAvoidanceModule::initVariables()
   current_lanelets_.clear();
   adjacent_lanelets_.clear();
   adjacent_lane_is_left_.reset();
+  opposite_lane_borrowing_ = false;
   path_shifter_ = PathShifter{};
   prev_output_ = ShiftedPath{};
   active_target_.reset();
+  committed_target_uncertain_ = false;
+  committed_shift_ = 0.0;
+  prepared_path_.reset();
+  committed_source_lanelets_.clear();
+  committed_adjacent_lanelets_.clear();
+  committed_side_.reset();
+  committed_opposite_ = false;
+  initial_return_end_.reset();
+  staged_first_uuid_.reset();
+  extended_return_path_.reset();
   lifecycle_state_ = AvoidanceLifecycleState::IDLE;
   completion_stable_count_ = 0;
   ego_aligned_return_active_ = false;
   lateral_lag_started_.reset();
   path_generation_failure_started_.reset();
+  unknown_opposite_confirm_counts_.clear();
   route_id_.reset();
   if (boundary_validation_cache_) {
     boundary_validation_cache_->context_valid = false;
@@ -768,11 +781,22 @@ void SimpleAvoidanceModule::clearAvoidanceStateForPassThrough()
   path_shifter_ = PathShifter{};
   prev_output_ = ShiftedPath{};
   active_target_.reset();
+  committed_target_uncertain_ = false;
+  committed_shift_ = 0.0;
+  prepared_path_.reset();
+  committed_source_lanelets_.clear();
+  committed_adjacent_lanelets_.clear();
+  committed_side_.reset();
+  committed_opposite_ = false;
+  initial_return_end_.reset();
+  staged_first_uuid_.reset();
+  extended_return_path_.reset();
   lifecycle_state_ = AvoidanceLifecycleState::IDLE;
   completion_stable_count_ = 0;
   ego_aligned_return_active_ = false;
   lateral_lag_started_.reset();
   path_generation_failure_started_.reset();
+  unknown_opposite_confirm_counts_.clear();
   debug_data_.path_shifter.reset();
   debug_data_.target.reset();
   debug_data_.last_reason = InfeasibleReason::NO_TARGET;
@@ -812,35 +836,12 @@ bool SimpleAvoidanceModule::isExecutionRequested() const
 
 bool SimpleAvoidanceModule::canTransitSuccessState()
 {
-  if (active_target_.has_value()) {
-    if (const auto updated = updateTargetMetrics(*active_target_)) {
-      active_target_ = updated;
-    }
-    const bool is_passed = isTargetPassed(*active_target_, *parameters_);
-    const bool is_expired =
-      isTargetHoldExpired(*active_target_, clock_->now(), parameters_->target_lost_time_threshold);
-    if (!is_passed && is_expired) {
-      RCLCPP_WARN_THROTTLE(
-        getLogger(), *clock_, 2000,
-        "[SIMPLE_AVOIDANCE] success check releases expired target uuid=%s last_seen_age=%.2fs",
-        active_target_->uuid.c_str(), (clock_->now() - active_target_->last_seen).seconds());
-      active_target_.reset();
-      debug_data_.target.reset();
-    } else if (!is_passed) {
-      RCLCPP_INFO_THROTTLE(
-        getLogger(), *clock_, 2000,
-        "[SIMPLE_AVOIDANCE] success blocked: active_target uuid=%s lon=%.2fm",
-        active_target_->uuid.c_str(), active_target_->longitudinal_distance);
-    }
+  if (!isCommittedOrReturning()) {
+    return !active_target_.has_value();
   }
-
-  // Once the target has passed or its existing hold has expired, do not wait for the physical
-  // vehicle to return to the centerline. plan() has already (or will) publish the upstream path;
-  // make the module leave RUNNING in the same cycle instead of retaining RETURNING state.
-  if (
-    !active_target_.has_value() && lifecycle_state_ != AvoidanceLifecycleState::CANDIDATE) {
-    clearAvoidanceStateForPassThrough();
-    return true;
+  if (reference_path_.points.size() < 2) {
+    completion_stable_count_ = 0;
+    return false;
   }
 
   const AvoidanceCompletionStatus status{
@@ -853,53 +854,43 @@ bool SimpleAvoidanceModule::canTransitSuccessState()
     getEgoLateralOffsetToReference(),
     parameters_->lateral_execution_threshold};
 
-  const bool return_to_center_complete = canCompleteAvoidance(status);
-  AvoidanceLifecycleObservation observation;
-  observation.state = lifecycle_state_;
-  observation.return_to_center_complete = return_to_center_complete;
-  observation.completion_stable_count = completion_stable_count_;
-  const auto decision = decideAvoidanceLifecycle(
-    observation, parameters_->path_generation_failure_timeout,
-    parameters_->completion_stable_count);
-  lifecycle_state_ = decision.next_state;
-  completion_stable_count_ = decision.completion_stable_count;
-  const bool can_complete =
-    decision.action == AvoidanceLifecycleAction::COMPLETE_MANEUVER ||
-    (decision.action == AvoidanceLifecycleAction::CANCEL_CANDIDATE && return_to_center_complete);
-  if (!can_complete) {
-    RCLCPP_INFO_THROTTLE(
-      getLogger(), *clock_, 2000,
-      "[SIMPLE_AVOIDANCE] success blocked: active=%d passed=%d shift_lines=%zu "
-      "ego_on_shift=%d base_offset=%.2f ego_shift=%.2f actual_ego_offset=%.2f threshold=%.2f",
-      status.has_active_target, status.is_active_target_passed,
-      path_shifter_.getShiftLines().size(), status.is_ego_on_shift_line, status.base_offset,
-      status.ego_shift, status.actual_ego_lateral_offset, status.lateral_execution_threshold);
-  }
-  return can_complete;
+  const auto index = planner_data_->findEgoIndex(reference_path_.points);
+  const auto & reference_pose = reference_path_.points.at(index).point.pose;
+  const double yaw_error = std::abs(
+    std::remainder(
+      tf2::getYaw(getEgoPose().orientation) - tf2::getYaw(reference_pose.orientation),
+      2.0 * std::acos(-1.0)));
+  // Low-speed campus driving: relax completion yaw tolerance to 15 deg and drop strict
+  // source-lane polygon containment so slight heading/boundary offsets do not stall exit.
+  constexpr double max_yaw_error = 0.2617993878;
+  const bool complete = canCompleteAvoidance(status) && yaw_error <= max_yaw_error;
+  completion_stable_count_ = complete ? completion_stable_count_ + 1 : 0;
+  return completion_stable_count_ >= parameters_->completion_stable_count;
 }
 
 void SimpleAvoidanceModule::updateData()
 {
+  prepared_path_.reset();
   adjacent_lanelets_.clear();
   adjacent_lane_is_left_.reset();
+  opposite_lane_borrowing_ = false;
   if (boundary_validation_cache_) {
     // planCandidate() and plan() may validate the same path in one BPP cycle. Keep the
     // immutable geometry context, but never carry a result into a new cycle.
     boundary_validation_cache_->path_result_valid = false;
   }
 
-  if (
-    route_id_.has_value() && *route_id_ != planner_data_->route_handler->getRouteUuid() &&
-    (lifecycle_state_ == AvoidanceLifecycleState::COMMITTED ||
-     lifecycle_state_ == AvoidanceLifecycleState::RETURNING)) {
-    lifecycle_state_ = AvoidanceLifecycleState::IDLE;
-    path_shifter_ = PathShifter{};
-    prev_output_ = ShiftedPath{};
-    active_target_.reset();
-    return;
+  if (route_id_ && *route_id_ != planner_data_->route_handler->getRouteUuid()) {
+    if (isCommittedOrReturning()) {
+      reference_path_ = PathWithLaneId{};
+      return;
+    }
+    clearAvoidanceStateForPassThrough();
+    route_id_ = planner_data_->route_handler->getRouteUuid();
   }
 
   if (getPreviousModuleOutput().path.points.size() < 2) {
+    reference_path_ = PathWithLaneId{};
     return;
   }
 
@@ -912,7 +903,9 @@ void SimpleAvoidanceModule::updateData()
   // a lanelet sequence from an earlier pose.
   current_lanelets_.clear();
   lanelet::ConstLanelet current_lane;
-  if (route_handler->getClosestLaneletWithinRoute(reference_pose, &current_lane)) {
+  if (isCommittedOrReturning() && !committed_source_lanelets_.empty()) {
+    current_lanelets_ = committed_source_lanelets_;
+  } else if (route_handler->getClosestLaneletWithinRoute(reference_pose, &current_lane)) {
     current_lanelets_ = route_handler->getLaneletSequence(
       current_lane, reference_pose, p.backward_path_length, p.forward_path_length);
   }
@@ -929,10 +922,10 @@ void SimpleAvoidanceModule::updateData()
     2.0 * parameters_->min_shifting_distance + parameters_->return_distance_after_object +
     parameters_->longitudinal_margin_before_object_front;
   const double current_forward_coverage = reference_path_.points.size() >= 2
-                                             ? autoware::motion_utils::calcSignedArcLength(
-                                                 reference_path_.points, reference_pose.position,
-                                                 reference_path_.points.back().point.pose.position)
-                                             : 0.0;
+                                            ? autoware::motion_utils::calcSignedArcLength(
+                                                reference_path_.points, reference_pose.position,
+                                                reference_path_.points.back().point.pose.position)
+                                            : 0.0;
   if (
     current_forward_coverage < required_avoidance_length && !current_lanelets_.empty() &&
     route_handler) {
@@ -940,10 +933,10 @@ void SimpleAvoidanceModule::updateData()
       *route_handler, current_lanelets_, reference_pose, p.backward_path_length,
       p.forward_path_length, p);
     const double route_forward_coverage = route_reference.points.size() >= 2
-                                             ? autoware::motion_utils::calcSignedArcLength(
-                                                 route_reference.points, reference_pose.position,
-                                                 route_reference.points.back().point.pose.position)
-                                             : 0.0;
+                                            ? autoware::motion_utils::calcSignedArcLength(
+                                                route_reference.points, reference_pose.position,
+                                                route_reference.points.back().point.pose.position)
+                                            : 0.0;
     if (route_forward_coverage > current_forward_coverage) {
       reference_path_ = utils::resamplePathWithSpline(route_reference, resample_interval);
       RCLCPP_WARN_THROTTLE(
@@ -957,18 +950,20 @@ void SimpleAvoidanceModule::updateData()
   const size_t nearest_idx = planner_data_->findEgoIndex(path_shifter_.getReferencePath().points);
   path_shifter_.removeBehindShiftLineAndSetBaseOffset(nearest_idx);
 
-  // Refresh the active target and the matching drivable corridor before planCandidate()/plan().
-  // This keeps candidate preview and final output on the same lanelet context.
   const auto target = getActiveTargetOrHeldTarget();
-  if (target.has_value()) {
-    const double ego_half_width = planner_data_->parameters.vehicle_width * 0.5;
-    updateAdjacentLaneContext(calcShiftLength(*target, *parameters_, ego_half_width).shift_length);
-  } else if (isCommittedOrReturning()) {
-    double current_shift = getClosestShiftLength(prev_output_, getEgoPose().position);
-    if (std::abs(current_shift) < parameters_->lateral_execution_threshold) {
-      current_shift = path_shifter_.getBaseOffset();
-    }
-    updateAdjacentLaneContext(current_shift);
+  if (
+    lifecycle_state_ == AvoidanceLifecycleState::CANDIDATE && !prev_output_.path.points.empty() &&
+    isCommitmentDetected()) {
+    lifecycle_state_ = AvoidanceLifecycleState::COMMITTED;
+  }
+  if (isCommittedOrReturning()) {
+    adjacent_lanelets_ = committed_adjacent_lanelets_;
+    adjacent_lane_is_left_ = committed_side_;
+    opposite_lane_borrowing_ = committed_opposite_;
+  } else if (
+    target && active_trailer_configuration_.geometries.empty() &&
+    std::abs(getEgoLateralOffsetToReference()) <= parameters_->lateral_execution_threshold) {
+    prepareUnarticulatedPath(*target);
   }
 }
 
@@ -1025,20 +1020,42 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::detectTarget(
 
     const auto nearest_seg_idx =
       autoware::motion_utils::findNearestSegmentIndex(reference_path_.points, pose.position);
-    const double longitudinal_distance =
-      autoware::motion_utils::calcSignedArcLength(reference_path_.points, ego_pos, pose.position);
+    double min_lon = std::numeric_limits<double>::infinity();
+    double max_lon = -min_lon;
+    double min_lat = min_lon;
+    double max_lat = max_lon;
+    const auto footprint = autoware_utils::to_polygon2d(object);
+    for (const auto & vertex : footprint.outer()) {
+      auto point = pose.position;
+      point.x = vertex.x();
+      point.y = vertex.y();
+      const auto lon =
+        autoware::motion_utils::calcSignedArcLength(reference_path_.points, ego_pos, point);
+      const auto lat =
+        autoware::motion_utils::calcLateralOffset(reference_path_.points, point, nearest_seg_idx);
+      min_lon = std::min(min_lon, lon);
+      max_lon = std::max(max_lon, lon);
+      min_lat = std::min(min_lat, lat);
+      max_lat = std::max(max_lat, lat);
+    }
     if (
-      longitudinal_distance < parameters_->min_forward_distance ||
-      longitudinal_distance > parameters_->max_forward_distance) {
+      !std::isfinite(min_lon) || !std::isfinite(max_lon) || !std::isfinite(min_lat) ||
+      !std::isfinite(max_lat)) {
       continue;
     }
-
-    const double lateral_offset = autoware::motion_utils::calcLateralOffset(
-      reference_path_.points, pose.position, nearest_seg_idx);
+    const double longitudinal_distance = 0.5 * (min_lon + max_lon);
+    if (
+      !uuid_match && !spatial_match &&
+      (max_lon < parameters_->min_forward_distance ||
+       min_lon > parameters_->max_forward_distance)) {
+      continue;
+    }
+    const double lateral_offset = 0.5 * (min_lat + max_lat);
+    const double projected_half_width = 0.5 * (max_lat - min_lat);
     const double hysteresis =
       use_hold_hysteresis ? parameters_->target_hold_lateral_hysteresis : 0.0;
     if (!isTargetWithinOverlap(
-          lateral_offset, object_half_width, ego_half_width, parameters_->lateral_margin,
+          lateral_offset, projected_half_width, ego_half_width, parameters_->lateral_margin,
           hysteresis)) {
       continue;
     }
@@ -1047,10 +1064,14 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::detectTarget(
     target.pose = pose;
     target.longitudinal_distance = longitudinal_distance;
     target.lateral_offset = lateral_offset;
-    target.object_half_width = object_half_width;
-    target.object_half_length = object_half_length;
+    target.object_half_width = projected_half_width;
+    target.object_half_length = 0.5 * (max_lon - min_lon);
+    target.longitudinal_center_offset =
+      longitudinal_distance -
+      autoware::motion_utils::calcSignedArcLength(reference_path_.points, ego_pos, pose.position);
     target.uuid = uuid;
     target.last_seen = clock_->now();
+    target.speed = speed;
 
     if (preferred_uuid.has_value()) {
       // Keep the same association order as static_obstacle_avoidance::updateStoredObjects():
@@ -1100,7 +1121,8 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::updateTargetMetrics(
   const auto nearest_seg_idx =
     autoware::motion_utils::findNearestSegmentIndex(reference_path_.points, target.pose.position);
   updated.longitudinal_distance = autoware::motion_utils::calcSignedArcLength(
-    reference_path_.points, ego_pos, target.pose.position);
+                                    reference_path_.points, ego_pos, target.pose.position) +
+                                  target.longitudinal_center_offset;
   updated.lateral_offset = autoware::motion_utils::calcLateralOffset(
     reference_path_.points, target.pose.position, nearest_seg_idx);
   return updated;
@@ -1109,6 +1131,7 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::updateTargetMetrics(
 std::optional<AvoidanceTarget> SimpleAvoidanceModule::getActiveTargetOrHeldTarget()
 {
   const auto now = clock_->now();
+  committed_target_uncertain_ = false;
   const auto acquire_next_target = [this]() -> std::optional<AvoidanceTarget> {
     if (auto target = detectTarget()) {
       active_target_ = target;
@@ -1124,29 +1147,32 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::getActiveTargetOrHeldTarge
   };
 
   if (!active_target_.has_value()) {
-    return acquire_next_target();
+    return isCommittedOrReturning() ? std::nullopt : acquire_next_target();
   }
 
-  if (auto target = detectTarget(active_target_->uuid, true)) {
+  const auto observed = detectTarget(active_target_->uuid, true);
+  if (const auto & target = observed) {
     active_target_ = target;
     debug_data_.target = active_target_;
-    return active_target_;
-  }
-
-  if (auto updated = updateTargetMetrics(*active_target_)) {
+  } else if (auto updated = updateTargetMetrics(*active_target_)) {
     active_target_ = updated;
   }
 
-  if (isTargetPassed(*active_target_, *parameters_)) {
+  if (
+    active_target_->longitudinal_distance + active_target_->object_half_length +
+      std::max(0.0, planner_data_->parameters.base_link2rear) <
+    0.0) {
     RCLCPP_INFO_THROTTLE(
       getLogger(), *clock_, 2000, "[SIMPLE_AVOIDANCE] active target passed uuid=%s lon=%.2fm",
       active_target_->uuid.c_str(), active_target_->longitudinal_distance);
     active_target_.reset();
     debug_data_.target.reset();
-    return acquire_next_target();
+    return isCommittedOrReturning() ? std::nullopt : acquire_next_target();
   }
 
-  if (!isTargetHoldExpired(*active_target_, now, parameters_->target_lost_time_threshold)) {
+  if (
+    observed ||
+    !isTargetHoldExpired(*active_target_, now, parameters_->target_lost_time_threshold)) {
     RCLCPP_WARN_THROTTLE(
       getLogger(), *clock_, 1000,
       "[SIMPLE_AVOIDANCE] target temporarily lost but held uuid=%s lon=%.2fm lat=%.2fm "
@@ -1162,6 +1188,23 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::getActiveTargetOrHeldTarge
     "[SIMPLE_AVOIDANCE] target hold expired uuid=%s last_seen_age=%.2fs threshold=%.2fs",
     active_target_->uuid.c_str(), (now - active_target_->last_seen).seconds(),
     parameters_->target_lost_time_threshold);
+  if (isCommittedOrReturning()) {
+    const double actual_offset = getEgoLateralOffsetToReference();
+    if (std::abs(actual_offset) <= parameters_->lateral_execution_threshold) {
+      RCLCPP_INFO(
+        getLogger(),
+        "[SIMPLE_AVOIDANCE] target expired in source lane (actual_offset=%.2fm), resetting to IDLE",
+        actual_offset);
+      clearAvoidanceStateForPassThrough();
+      return acquire_next_target();
+    }
+    RCLCPP_INFO_THROTTLE(
+      getLogger(), *clock_, 1000,
+      "[SIMPLE_AVOIDANCE] target expired while laterally offset (actual_offset=%.2fm, lon=%.2fm); "
+      "keeping last known geometry until passed",
+      actual_offset, active_target_->longitudinal_distance);
+    return active_target_;
+  }
   active_target_.reset();
   debug_data_.target.reset();
   return acquire_next_target();
@@ -1325,8 +1368,8 @@ NoTargetDiagnosis SimpleAvoidanceModule::diagnoseNoTarget() const
 }
 
 ShiftLineArray SimpleAvoidanceModule::buildShiftLines(
-  const AvoidanceTarget & target, const double shift_length,
-  const double extra_return_distance) const
+  const AvoidanceTarget & target, const double shift_length, const double extra_return_distance,
+  const double minimum_transition_distance) const
 {
   if (reference_path_.points.size() < 2) {
     RCLCPP_WARN_THROTTLE(
@@ -1335,10 +1378,14 @@ ShiftLineArray SimpleAvoidanceModule::buildShiftLines(
       reference_path_.points.size());
     return {};
   }
-  const auto ego_idx = planner_data_->findEgoIndex(reference_path_.points);
   const auto ego_speed = std::abs(planner_data_->self_odometry->twist.twist.linear.x);
 
-  const auto feasibility = checkFeasibility(target, shift_length, *parameters_, ego_speed);
+  auto feasibility = checkFeasibility(target, shift_length, *parameters_, ego_speed);
+  if (minimum_transition_distance > feasibility.transition_distance) {
+    auto longer_transition = *parameters_;
+    longer_transition.min_shifting_distance = minimum_transition_distance;
+    feasibility = checkFeasibility(target, shift_length, longer_transition, ego_speed);
+  }
   if (feasibility.reason != InfeasibleReason::NONE) {
     RCLCPP_WARN_THROTTLE(
       getLogger(), *clock_, 1000,
@@ -1347,26 +1394,67 @@ ShiftLineArray SimpleAvoidanceModule::buildShiftLines(
     return {};
   }
 
-  const double dist_to_avoid_start = feasibility.dist_to_avoid_start;
+  double dist_to_avoid_start =
+    feasibility.dist_to_avoid_start - std::max(0.0, planner_data_->parameters.base_link2front);
   const double dist_to_avoid_end = dist_to_avoid_start + feasibility.transition_distance;
+  if (dist_to_avoid_start < 0.0) {
+    if (dist_to_avoid_end < parameters_->min_shifting_distance) {
+      return {};
+    }
+    dist_to_avoid_start = 0.0;
+  }
+  const double effective_transition = dist_to_avoid_end - dist_to_avoid_start;
   const double dist_to_return_start = target.longitudinal_distance + target.object_half_length +
+                                      std::max(0.0, planner_data_->parameters.base_link2rear) +
                                       parameters_->return_distance_after_object +
                                       extra_return_distance;
   const double dist_to_return_end = dist_to_return_start + feasibility.transition_distance;
 
+  std::vector<double> arc(reference_path_.points.size(), 0.0);
+  for (size_t i = 1; i < arc.size(); ++i) {
+    arc[i] = arc[i - 1] + autoware_utils::calc_distance2d(
+                            reference_path_.points[i - 1], reference_path_.points[i]);
+  }
+  const auto ego_arc = autoware::motion_utils::calcSignedArcLength(
+    reference_path_.points, reference_path_.points.front().point.pose.position,
+    getEgoPose().position);
+  if (ego_arc + dist_to_return_end > arc.back()) {
+    return {};
+  }
+  const auto index_at_or_after = [&](const double distance) {
+    return static_cast<size_t>(
+      std::lower_bound(arc.begin(), arc.end(), ego_arc + distance) - arc.begin());
+  };
+  const auto avoid_end_after = index_at_or_after(dist_to_avoid_end);
+  if (avoid_end_after == 0 || avoid_end_after >= arc.size()) {
+    return {};
+  }
+  const size_t avoid_end = arc[avoid_end_after] > ego_arc + dist_to_avoid_end + 1e-6
+                             ? avoid_end_after - 1
+                             : avoid_end_after;
+  const auto start_it = std::upper_bound(
+    arc.begin(), arc.end(), arc[avoid_end] - effective_transition + 1e-6);
+  if (start_it == arc.begin()) {
+    return {};
+  }
+
   ShiftLine avoid_shift;
   avoid_shift.start_shift_length = getClosestShiftLength(prev_output_, getEgoPose().position);
   avoid_shift.end_shift_length = shift_length;
-  avoid_shift.start_idx = utils::getIdxByArclength(reference_path_, ego_idx, dist_to_avoid_start);
-  avoid_shift.end_idx = utils::getIdxByArclength(reference_path_, ego_idx, dist_to_avoid_end);
+  avoid_shift.start_idx = static_cast<size_t>(start_it - arc.begin() - 1);
+  avoid_shift.end_idx = avoid_end;
   avoid_shift.start = reference_path_.points.at(avoid_shift.start_idx).point.pose;
   avoid_shift.end = reference_path_.points.at(avoid_shift.end_idx).point.pose;
 
   ShiftLine return_shift;
   return_shift.start_shift_length = shift_length;
   return_shift.end_shift_length = 0.0;
-  return_shift.start_idx = utils::getIdxByArclength(reference_path_, ego_idx, dist_to_return_start);
-  return_shift.end_idx = utils::getIdxByArclength(reference_path_, ego_idx, dist_to_return_end);
+  return_shift.start_idx = index_at_or_after(dist_to_return_start);
+  if (return_shift.start_idx >= arc.size()) {
+    return {};
+  }
+  return_shift.end_idx =
+    index_at_or_after(arc[return_shift.start_idx] - ego_arc + feasibility.transition_distance);
 
   if (
     avoid_shift.start_idx >= avoid_shift.end_idx ||
@@ -1377,8 +1465,8 @@ ShiftLineArray SimpleAvoidanceModule::buildShiftLines(
       getLogger(), *clock_, 1000,
       "[SIMPLE_AVOIDANCE] path_generation_failed stage=shift_line_index_conflict "
       "avoid=[%zu,%zu] return=[%zu,%zu] points=%zu",
-      avoid_shift.start_idx, avoid_shift.end_idx, return_shift.start_idx,
-      return_shift.end_idx, reference_path_.points.size());
+      avoid_shift.start_idx, avoid_shift.end_idx, return_shift.start_idx, return_shift.end_idx,
+      reference_path_.points.size());
     return {};
   }
   return_shift.start = reference_path_.points.at(return_shift.start_idx).point.pose;
@@ -1694,6 +1782,16 @@ InfeasibleReason SimpleAvoidanceModule::validateVehicleRoadBoundary(
       if (
         side_violation || corridor_intersection ||
         minimum_boundary_clearance <= road_boundary_margin + refinement_band) {
+        // An intersection at a path pose is also inside the finely sampled sweep.
+        // Reject that candidate before constructing the full legacy sweep.
+        for (size_t index = i; index < path.points.size(); ++index) {
+          const auto body = make_footprint(path.points[index].point.pose);
+          if (hasBoundaryIntersection(body, cache.side_boundary_rtree)) {
+            return cache_result(
+              InfeasibleReason::FOOTPRINT_OUT_OF_BOUNDARY, 0.0, sampled_areas,
+              exact_fallback_count, minimum_clearance_details);
+          }
+        }
         ++exact_fallback_count;
         const auto exact_result = validateVehicleRoadBoundaryLegacy(path);
         return cache_result(
@@ -2109,7 +2207,37 @@ double SimpleAvoidanceModule::getEgoLateralOffsetToReference() const
 bool SimpleAvoidanceModule::isCommittedOrReturning() const
 {
   return lifecycle_state_ == AvoidanceLifecycleState::COMMITTED ||
+         lifecycle_state_ == AvoidanceLifecycleState::HOLD_OFFSET ||
          lifecycle_state_ == AvoidanceLifecycleState::RETURNING;
+}
+
+bool SimpleAvoidanceModule::ensureBackwardReferenceForEgoAligned(
+  PathWithLaneId & ref_path, size_t & ego_idx) const
+{
+  if (ref_path.points.size() < 2) {
+    return false;
+  }
+  ego_idx = planner_data_->findEgoIndex(ref_path.points);
+  if (ego_idx >= 2) {
+    return true;
+  }
+  // Prepend synthetic backward points along the inverse heading of the first reference point so
+  // PathShifter's measured_offset segment [0, ego_idx] always spans at least 2 intervals.
+  const auto first_pt = ref_path.points.front();
+  const double yaw = tf2::getYaw(first_pt.point.pose.orientation);
+  const size_t needed = 2 - ego_idx;
+  constexpr double step = 0.5;
+  std::vector<autoware_internal_planning_msgs::msg::PathPointWithLaneId> prefix;
+  prefix.reserve(needed);
+  for (size_t k = needed; k > 0; --k) {
+    auto pt = first_pt;
+    pt.point.pose.position.x -= static_cast<double>(k) * step * std::cos(yaw);
+    pt.point.pose.position.y -= static_cast<double>(k) * step * std::sin(yaw);
+    prefix.push_back(pt);
+  }
+  ref_path.points.insert(ref_path.points.begin(), prefix.begin(), prefix.end());
+  ego_idx = planner_data_->findEgoIndex(ref_path.points);
+  return ego_idx >= 2;
 }
 
 std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedReturnPath()
@@ -2119,40 +2247,42 @@ std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedReturnPath()
   }
 
   const double actual_offset = getEgoLateralOffsetToReference();
+  auto ref_path = reference_path_;
+  size_t start_idx = 0;
+  if (std::abs(actual_offset) > parameters_->lateral_execution_threshold) {
+    if (!ensureBackwardReferenceForEgoAligned(ref_path, start_idx)) {
+      return std::nullopt;
+    }
+  }
   PathShifter recovery_shifter;
-  recovery_shifter.setPath(reference_path_);
+  recovery_shifter.setPath(ref_path);
 
   if (std::abs(actual_offset) > parameters_->lateral_execution_threshold) {
-    const size_t start_idx = planner_data_->findEgoIndex(reference_path_.points);
     const double ego_speed = std::abs(planner_data_->self_odometry->twist.twist.linear.x);
     const double jerk_distance = autoware::motion_utils::calc_longitudinal_dist_from_jerk(
       std::abs(actual_offset), parameters_->shifting_lateral_jerk,
       std::max(ego_speed, parameters_->min_shifting_speed));
     const double return_distance = std::max(jerk_distance, parameters_->min_shifting_distance);
-    const size_t end_idx = utils::getIdxByArclength(reference_path_, start_idx, return_distance);
+    const size_t end_idx = utils::getIdxByArclength(ref_path, start_idx, return_distance);
     if (start_idx <= 1 || end_idx <= start_idx + 1) {
       return std::nullopt;
     }
 
-    // PathShifter derives each line from the accumulated end shifts; start_shift_length is only
-    // descriptive. Rebuild the measured offset over the already-travelled part of the path, then
-    // connect it back to zero ahead of ego. This places the new path on the physical vehicle at
-    // start_idx without needing access to PathShifter's private base_offset_.
     ShiftLine measured_offset;
     measured_offset.start_shift_length = 0.0;
     measured_offset.end_shift_length = actual_offset;
     measured_offset.start_idx = 0;
     measured_offset.end_idx = start_idx;
-    measured_offset.start = reference_path_.points.front().point.pose;
-    measured_offset.end = reference_path_.points.at(start_idx).point.pose;
+    measured_offset.start = ref_path.points.front().point.pose;
+    measured_offset.end = ref_path.points.at(start_idx).point.pose;
 
     ShiftLine return_shift;
     return_shift.start_shift_length = actual_offset;
     return_shift.end_shift_length = 0.0;
     return_shift.start_idx = start_idx;
     return_shift.end_idx = end_idx;
-    return_shift.start = reference_path_.points.at(start_idx).point.pose;
-    return_shift.end = reference_path_.points.at(end_idx).point.pose;
+    return_shift.start = ref_path.points.at(start_idx).point.pose;
+    return_shift.end = ref_path.points.at(end_idx).point.pose;
     recovery_shifter.setShiftLines({measured_offset, return_shift});
     ego_aligned_return_active_ = true;
   } else {
@@ -2165,6 +2295,65 @@ std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedReturnPath()
   }
   setOrientation(&recovery_path.path);
   path_shifter_ = recovery_shifter;
+  return recovery_path;
+}
+
+std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedHoldAndReturnPath(
+  const AvoidanceTarget & target, const double actual_offset)
+{
+  if (reference_path_.points.size() < 2) {
+    return std::nullopt;
+  }
+  auto ref_path = reference_path_;
+  size_t ego_idx = 0;
+  if (!ensureBackwardReferenceForEgoAligned(ref_path, ego_idx)) {
+    return std::nullopt;
+  }
+
+  const double dist_to_return_start = std::max(
+    0.0, target.longitudinal_distance + target.object_half_length +
+           std::max(0.0, planner_data_->parameters.base_link2rear) +
+           parameters_->return_distance_after_object);
+  const double ego_speed = std::abs(planner_data_->self_odometry->twist.twist.linear.x);
+  const double jerk_distance = autoware::motion_utils::calc_longitudinal_dist_from_jerk(
+    std::abs(actual_offset), parameters_->shifting_lateral_jerk,
+    std::max(ego_speed, parameters_->min_shifting_speed));
+  const double return_distance = std::max(jerk_distance, parameters_->min_shifting_distance);
+
+  const size_t return_start_idx = std::max(
+    ego_idx, utils::getIdxByArclength(ref_path, ego_idx, dist_to_return_start));
+  const size_t return_end_idx = utils::getIdxByArclength(ref_path, return_start_idx, return_distance);
+  if (return_start_idx >= ref_path.points.size() || return_end_idx <= return_start_idx + 1) {
+    return std::nullopt;
+  }
+
+  ShiftLine measured_offset;
+  measured_offset.start_shift_length = 0.0;
+  measured_offset.end_shift_length = actual_offset;
+  measured_offset.start_idx = 0;
+  measured_offset.end_idx = ego_idx;
+  measured_offset.start = ref_path.points.front().point.pose;
+  measured_offset.end = ref_path.points.at(ego_idx).point.pose;
+
+  ShiftLine return_shift;
+  return_shift.start_shift_length = actual_offset;
+  return_shift.end_shift_length = 0.0;
+  return_shift.start_idx = return_start_idx;
+  return_shift.end_idx = return_end_idx;
+  return_shift.start = ref_path.points.at(return_start_idx).point.pose;
+  return_shift.end = ref_path.points.at(return_end_idx).point.pose;
+
+  PathShifter recovery_shifter;
+  recovery_shifter.setPath(ref_path);
+  recovery_shifter.setShiftLines({measured_offset, return_shift});
+
+  ShiftedPath recovery_path;
+  if (!recovery_shifter.generate(&recovery_path) || recovery_path.path.points.empty()) {
+    return std::nullopt;
+  }
+  setOrientation(&recovery_path.path);
+  path_shifter_ = recovery_shifter;
+  ego_aligned_return_active_ = false;
   return recovery_path;
 }
 
@@ -2183,18 +2372,16 @@ std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedAvoidancePat
   proposed_lines.front().start_shift_length = actual_offset;
   selected_lines = mergeShiftLines(path_shifter_.getShiftLines(), proposed_lines);
 
-  PathShifter ego_aligned_shifter;
-  ego_aligned_shifter.setPath(reference_path_);
+  auto ref_path = reference_path_;
+  size_t ego_idx = 0;
   if (std::abs(actual_offset) > parameters_->lateral_execution_threshold) {
-    const size_t ego_idx = planner_data_->findEgoIndex(reference_path_.points);
-    if (ego_idx <= 1) {
+    if (!ensureBackwardReferenceForEgoAligned(ref_path, ego_idx)) {
       return std::nullopt;
     }
-
-    // Reconstruct the already-travelled lateral offset so the new shift begins at the measured
-    // vehicle pose instead of PathShifter's stale planned base offset.
-    // A registered line that crosses ego describes the stale planned offset. It must be replaced
-    // by the measured anchor below; future non-conflicting lines remain registered.
+  }
+  PathShifter ego_aligned_shifter;
+  ego_aligned_shifter.setPath(ref_path);
+  if (std::abs(actual_offset) > parameters_->lateral_execution_threshold) {
     selected_lines.erase(
       std::remove_if(
         selected_lines.begin(), selected_lines.end(),
@@ -2208,8 +2395,8 @@ std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedAvoidancePat
     measured_offset.end_shift_length = actual_offset;
     measured_offset.start_idx = 0;
     measured_offset.end_idx = ego_idx;
-    measured_offset.start = reference_path_.points.front().point.pose;
-    measured_offset.end = reference_path_.points.at(ego_idx).point.pose;
+    measured_offset.start = ref_path.points.front().point.pose;
+    measured_offset.end = ref_path.points.at(ego_idx).point.pose;
     selected_lines.insert(selected_lines.begin(), measured_offset);
   }
   ego_aligned_shifter.setShiftLines(selected_lines);
@@ -2223,6 +2410,16 @@ std::optional<ShiftedPath> SimpleAvoidanceModule::generateEgoAlignedAvoidancePat
   return shifted_path;
 }
 
+BehaviorModuleOutput SimpleAvoidanceModule::stopCommitted(const InfeasibleReason reason)
+{
+  completion_stable_count_ = 0;
+  debug_data_.last_reason = reason;
+  RCLCPP_WARN_THROTTLE(
+    getLogger(), *clock_, 1000, "[SIMPLE_AVOIDANCE] committed stop reason=%s phase=%s",
+    toString(reason), toString(lifecycle_state_));
+  return make_safe_stop_output();
+}
+
 BehaviorModuleOutput SimpleAvoidanceModule::continueCommittedPath(
   const PassThroughDebugInfo & debug_info)
 {
@@ -2233,32 +2430,171 @@ BehaviorModuleOutput SimpleAvoidanceModule::continueCommittedPath(
 
   ShiftedPath shifted_path;
   const auto previous_path_shifter = path_shifter_;
-  if (
+  if (hasOppositeLaneConflict()) {
+    RCLCPP_WARN_THROTTLE(
+      getLogger(), *clock_, 1000,
+      "[SIMPLE_AVOIDANCE] continueCommittedPath stage=opposite_conflict actual_offset=%.2fm "
+      "phase=%s",
+      actual_offset, toString(lifecycle_state_));
+    return stopCommitted(InfeasibleReason::ADJACENT_LANE_OCCUPIED);
+  }
+
+  auto try_realign_from_ego = [&](const char * trigger) -> std::optional<ShiftedPath> {
+    extended_return_path_.reset();
+    if (
+      active_target_.has_value() && !isTargetPassed(*active_target_, *parameters_) &&
+      active_trailer_configuration_.geometries.empty()) {
+      const double ego_half_width = planner_data_->parameters.vehicle_width / 2.0;
+      const auto shift_result = calcShiftLength(*active_target_, *parameters_, ego_half_width);
+      const bool same_side = (actual_offset * shift_result.shift_length) > 0.0;
+      constexpr double hold_clearance_tolerance = 0.15;
+      if (
+        shift_result.reason == InfeasibleReason::NONE && same_side &&
+        std::abs(actual_offset) + hold_clearance_tolerance >= std::abs(shift_result.shift_length)) {
+        if (auto held = generateEgoAlignedHoldAndReturnPath(*active_target_, actual_offset)) {
+          RCLCPP_WARN_THROTTLE(
+            getLogger(), *clock_, 1000,
+            "[SIMPLE_AVOIDANCE] continueCommittedPath stage=realigned_hold_return trigger=%s "
+            "actual_offset=%.2fm target_lon=%.2fm",
+            trigger, actual_offset, active_target_->longitudinal_distance);
+          return held;
+        }
+      }
+      if (shift_result.reason == InfeasibleReason::NONE) {
+        ShiftLineArray rebuilt_lines;
+        if (
+          auto rebuilt = generateEgoAlignedAvoidancePath(
+            *active_target_, shift_result.shift_length, rebuilt_lines)) {
+          RCLCPP_WARN_THROTTLE(
+            getLogger(), *clock_, 1000,
+            "[SIMPLE_AVOIDANCE] continueCommittedPath stage=realigned_avoidance trigger=%s "
+            "actual_offset=%.2fm shift=%.2fm",
+            trigger, actual_offset, shift_result.shift_length);
+          return rebuilt;
+        }
+      }
+      RCLCPP_WARN_THROTTLE(
+        getLogger(), *clock_, 1000,
+        "[SIMPLE_AVOIDANCE] continueCommittedPath stage=generate_failed trigger=%s "
+        "reason=active_target_unpassed actual_offset=%.2fm target_lon=%.2fm shift_lines=%zu",
+        trigger, actual_offset, active_target_->longitudinal_distance,
+        path_shifter_.getShiftLines().size());
+      return std::nullopt;
+    }
+    if (auto recovery = generateEgoAlignedReturnPath()) {
+      RCLCPP_WARN_THROTTLE(
+        getLogger(), *clock_, 1000,
+        "[SIMPLE_AVOIDANCE] continueCommittedPath stage=realigned_return trigger=%s "
+        "actual_offset=%.2fm",
+        trigger, actual_offset);
+      return recovery;
+    }
+    RCLCPP_WARN_THROTTLE(
+      getLogger(), *clock_, 1000,
+      "[SIMPLE_AVOIDANCE] continueCommittedPath stage=generate_failed trigger=%s "
+      "actual_offset=%.2fm shift_lines=%zu base_offset=%.2fm",
+      trigger, actual_offset, path_shifter_.getShiftLines().size(), path_shifter_.getBaseOffset());
+    return std::nullopt;
+  };
+
+  if (extended_return_path_ && !planned_return_is_exhausted) {
+    shifted_path = *extended_return_path_;
+    const auto & points = shifted_path.path.points;
+    const auto segment = planner_data_->findEgoSegmentIndex(points);
+    const double tracking_error =
+      std::abs(autoware::motion_utils::calcLateralOffset(points, getEgoPose().position, segment));
+    if (
+      !std::isfinite(tracking_error) ||
+      tracking_error > parameters_->lateral_tracking_error_threshold) {
+      const auto recovery_path = try_realign_from_ego("extended_return_tracking_error");
+      if (!recovery_path.has_value()) {
+        return handlePathGenerationFailure(debug_info);
+      }
+      shifted_path = *recovery_path;
+    }
+  } else if (
     ego_aligned_return_active_ ||
     (planned_return_is_exhausted &&
      std::abs(actual_offset) > parameters_->lateral_execution_threshold)) {
-    const auto recovery_path = generateEgoAlignedReturnPath();
+    const auto recovery_path = try_realign_from_ego("ego_aligned_return");
     if (!recovery_path.has_value()) {
       return handlePathGenerationFailure(debug_info);
     }
     shifted_path = *recovery_path;
-    RCLCPP_WARN_THROTTLE(
-      getLogger(), *clock_, 1000,
-      "[SIMPLE_AVOIDANCE] extending return path from measured ego offset=%.2fm to avoid a "
-      "trajectory jump",
-      actual_offset);
-  } else if (
-    !path_shifter_.generate(&shifted_path) || shifted_path.path.points.empty() ||
-    !isGeneratedPathContinuous(shifted_path)) {
-    return handlePathGenerationFailure(debug_info);
+  } else if (!path_shifter_.generate(&shifted_path) || shifted_path.path.points.empty()) {
+    const auto recovery_path = try_realign_from_ego("path_shifter_generate_failed");
+    if (!recovery_path.has_value()) {
+      return handlePathGenerationFailure(debug_info);
+    }
+    shifted_path = *recovery_path;
   } else {
     setOrientation(&shifted_path.path);
+    const double expected_shift = getClosestShiftLength(shifted_path, getEgoPose().position);
+    if (
+      std::abs(expected_shift - actual_offset) > parameters_->lateral_tracking_error_threshold) {
+      const auto saved_shifter = path_shifter_;
+      const bool saved_ego_aligned = ego_aligned_return_active_;
+      if (const auto recovery_path = try_realign_from_ego("lateral_tracking_error")) {
+        if (
+          validateCandidateObjectSafety(
+            recovery_path->path, 0.0, nullptr, nullptr,
+            calcAvoidanceCheckEndS(recovery_path->path, path_shifter_.getShiftLines())) ==
+          InfeasibleReason::NONE) {
+          shifted_path = *recovery_path;
+        } else {
+          path_shifter_ = saved_shifter;
+          ego_aligned_return_active_ = saved_ego_aligned;
+        }
+      } else {
+        path_shifter_ = saved_shifter;
+        ego_aligned_return_active_ = saved_ego_aligned;
+      }
+    }
   }
 
-  const auto boundary_reason = validateVehicleRoadBoundary(shifted_path.path);
-  if (boundary_reason != InfeasibleReason::NONE) {
+  const auto current_lines = path_shifter_.getShiftLines();
+  const bool is_returning =
+    lifecycle_state_ == AvoidanceLifecycleState::RETURNING || ego_aligned_return_active_ ||
+    current_lines.empty() ||
+    (current_lines.size() == 1 && std::abs(current_lines.back().end_shift_length) <= 1e-3 &&
+     autoware::motion_utils::calcSignedArcLength(
+       reference_path_.points, getEgoPose().position, current_lines.back().start.position) <= 0.0);
+
+  size_t conflict_index = 0, object_index = 0;
+  auto reason =
+    is_returning ? InfeasibleReason::NONE : validatePublishedRoadBoundary(shifted_path.path);
+  auto check_end_s = calcAvoidanceCheckEndS(shifted_path.path, current_lines);
+  if (!check_end_s && initial_return_end_ && shifted_path.path.points.size() >= 2) {
+    const double ret_end_s = autoware::motion_utils::calcSignedArcLength(
+      shifted_path.path.points, shifted_path.path.points.front().point.pose.position,
+      *initial_return_end_);
+    if (std::isfinite(ret_end_s)) {
+      check_end_s = ret_end_s + parameters_->return_distance_after_object;
+    }
+  }
+  if (reason == InfeasibleReason::NONE) {
+    reason = validateCandidateObjectSafety(
+      shifted_path.path, 0.0, &conflict_index, &object_index, check_end_s);
+  }
+  if (reason == InfeasibleReason::VEHICLE_COLLISION && (tryExtendReturn(shifted_path) || tryStopAfterReturn(shifted_path, conflict_index, object_index))) {
+    reason = InfeasibleReason::NONE;
+  }
+  if (reason == InfeasibleReason::NONE) {
+    reason = validateArticulatedPath(shifted_path.path);
+  }
+  if (reason != InfeasibleReason::NONE) {
     path_shifter_ = previous_path_shifter;
-    return stopForInfeasiblePath(boundary_reason, debug_info);
+    return stopCommitted(reason);
+  }
+
+  const auto lines = path_shifter_.getShiftLines();
+  if (lines.empty() || extended_return_path_) {
+    lifecycle_state_ = AvoidanceLifecycleState::RETURNING;
+  } else if (lines.size() == 1) {
+    const auto distance = autoware::motion_utils::calcSignedArcLength(
+      reference_path_.points, getEgoPose().position, lines.back().start.position);
+    lifecycle_state_ =
+      distance > 0.0 ? AvoidanceLifecycleState::HOLD_OFFSET : AvoidanceLifecycleState::RETURNING;
   }
 
   prev_output_ = shifted_path;
@@ -2267,6 +2603,410 @@ BehaviorModuleOutput SimpleAvoidanceModule::continueCommittedPath(
   debug_data_.path_shifter = std::make_shared<PathShifter>(path_shifter_);
   path_reference_ = std::make_shared<PathWithLaneId>(getPreviousModuleOutput().reference_path);
   return adjustDrivableArea(shifted_path);
+}
+
+bool SimpleAvoidanceModule::tryStopAfterReturn(
+  ShiftedPath & path, size_t conflict_index, size_t object_index)
+{
+  if ((!active_target_ && !staged_first_uuid_) || !initial_return_end_ || extended_return_path_ ||
+      !active_trailer_configuration_.geometries.empty() || !planner_data_->self_acceleration ||
+      path.shift_length.size() != path.path.points.size() || conflict_index < 2) return false;
+  const auto & obj = planner_data_->dynamic_object->objects.at(object_index);
+  const auto uuid = autoware_utils_uuid::to_hex_string(obj.object_id);
+  const auto & vel = obj.kinematics.initial_twist_with_covariance.twist.linear;
+  const auto first_uuid = active_target_ ? active_target_->uuid : *staged_first_uuid_;
+  if (uuid == first_uuid || std::hypot(vel.x, vel.y) >= parameters_->th_moving_speed)
+    return false;
+  const auto & p = planner_data_->parameters;
+  if (p.min_acc >= 0 || parameters_->stop_max_jerk <= 0) return false;
+  const auto braking = utils::calc_feasible_decel_distance(
+    planner_data_, p.min_acc, parameters_->stop_max_jerk, 0.0);
+  if (!braking || !std::isfinite(*braking) || *braking < 0) return false;
+  const auto & pts = path.path.points;
+  size_t end = conflict_index - 1;
+  double margin = 0.0;
+  while (end > 0 && margin < parameters_->longitudinal_margin_before_object_front) {
+    margin += autoware_utils::calc_distance2d(pts[end].point.pose, pts[end-1].point.pose);
+    --end;
+  }
+  const auto stop = pts[end].point.pose.position;
+  const auto remaining = autoware::motion_utils::calcSignedArcLength(pts, getEgoPose().position, stop);
+  const auto after_return = autoware::motion_utils::calcSignedArcLength(pts, *initial_return_end_, stop);
+  if (remaining <= *braking || after_return <= p.base_link2rear + parameters_->longitudinal_margin_before_object_front ||
+      std::abs(path.shift_length[end]) > 0.01) return false;
+  auto prefix = path;
+  prefix.path.points.resize(end+1);
+  prefix.shift_length.resize(end+1);
+  if (validatePublishedRoadBoundary(prefix.path) != InfeasibleReason::NONE ||
+      validateCandidateObjectSafety(prefix.path) != InfeasibleReason::NONE) return false;
+  double distance = 0.0;
+  for (size_t j=end+1; j-- > 0;) {
+    auto & speed = prefix.path.points[j].point.longitudinal_velocity_mps;
+    speed = std::min(speed, static_cast<float>(std::sqrt(-2.0*p.min_acc*distance)));
+    if (j) distance += autoware_utils::calc_distance2d(pts[j].point.pose,pts[j-1].point.pose);
+  }
+  RCLCPP_INFO_THROTTLE(getLogger(), *clock_, 500,
+    "[SIMPLE_AVOIDANCE] staged return first=%s next=%s collision_index=%zu stop_after_return=%.2f",
+    first_uuid.c_str(), uuid.c_str(), conflict_index, after_return);
+  staged_first_uuid_ = first_uuid;
+  path = std::move(prefix);
+  return true;
+}
+
+bool SimpleAvoidanceModule::tryExtendReturn(ShiftedPath & path)
+{
+  const auto lines = path_shifter_.getShiftLines();
+  if (
+    !active_trailer_configuration_.geometries.empty() || !initial_return_end_ ||
+    !planner_data_->dynamic_object || lines.empty() || reference_path_.points.size() < 3 ||
+    std::abs(committed_shift_) < parameters_->lateral_execution_threshold) {
+    return false;
+  }
+  const auto & returning = lines.back();
+  if (std::abs(returning.end_shift_length) > 1e-3) {
+    return false;
+  }
+  const auto deadline =
+    std::chrono::steady_clock::now() +
+    std::chrono::duration<double, std::milli>(parameters_->planning_time_budget_ms);
+  const auto & points = reference_path_.points;
+  std::vector<double> arc(points.size(), 0.0);
+  for (size_t i = 1; i < arc.size(); ++i) {
+    arc[i] = arc[i - 1] + autoware_utils::calc_distance2d(points[i - 1], points[i]);
+  }
+  const auto station = [&](const auto & point) {
+    return autoware::motion_utils::calcSignedArcLength(
+      points, points.front().point.pose.position, point);
+  };
+  const double ego_s = station(getEgoPose().position);
+  const double initial_end = station(*initial_return_end_);
+  const double cap_s =
+    std::min(arc.back(), initial_end + parameters_->max_return_extension_distance);
+  const double start_s = arc.at(returning.start_idx);
+  const double end_s = arc.at(returning.end_idx);
+  const double length = end_s - start_s;
+  if (length < parameters_->min_shifting_distance || ego_s >= end_s) {
+    return false;
+  }
+  // Check the clearance immediately after the return as well. Align this window with
+  // validateCandidateObjectSafety() so any downstream static object too close for a
+  // second avoidance after return is handled by extending this return.
+  const double post_return_margin = calcPostReturnCheckMargin(length);
+  const double return_clearance_s = end_s + post_return_margin;
+  const size_t clearance_end =
+    static_cast<size_t>(
+      std::upper_bound(arc.begin(), arc.end(), return_clearance_s) - arc.begin()) -
+    1;
+  // Only a currently static object in the original lane can justify staying outside it.
+  // Moving objects and conflicts in the borrowed corridor remain stop conditions.
+  double clear_s = -std::numeric_limits<double>::infinity();
+  double conflict_start = std::numeric_limits<double>::infinity();
+  const double rear = std::max(0.0, planner_data_->parameters.base_link2rear);
+  const double front = std::max(0.0, planner_data_->parameters.base_link2front);
+  for (const auto & object : planner_data_->dynamic_object->objects) {
+    const auto & velocity = object.kinematics.initial_twist_with_covariance.twist.linear;
+    if (std::hypot(velocity.x, velocity.y) >= parameters_->th_moving_speed) {
+      continue;
+    }
+    const auto polygon = autoware_utils::to_polygon2d(object);
+    double near = std::numeric_limits<double>::infinity();
+    double far = -near;
+    bool blocks_source = false;
+    for (const auto & vertex : polygon.outer()) {
+      geometry_msgs::msg::Point point;
+      point.x = vertex.x();
+      point.y = vertex.y();
+      const double s = station(point);
+      near = std::min(near, s);
+      far = std::max(far, s);
+    }
+    if (near - front > return_clearance_s || far + rear < std::max(start_s, ego_s)) {
+      continue;
+    }
+    const auto footprint = planner_data_->parameters.vehicle_info.createFootprint();
+    for (size_t i = returning.start_idx; i <= clearance_end; ++i) {
+      autoware_utils::Polygon2d body;
+      body.outer() = autoware_utils::transform_vector(
+        footprint, autoware_utils::pose2transform(points[i].point.pose));
+      boost::geometry::correct(body);
+      if (!boost::geometry::disjoint(body, polygon)) {
+        blocks_source = true;
+        break;
+      }
+    }
+    if (blocks_source) {
+      conflict_start = std::min(conflict_start, near - front);
+      clear_s = std::max(clear_s, far + rear + parameters_->return_distance_after_object);
+    }
+  }
+  if (!std::isfinite(clear_s)) {
+    return false;
+  }
+
+  const bool returning_now = ego_s >= start_s || extended_return_path_.has_value();
+  const auto index_at = [&](const double station) {
+    return static_cast<size_t>(std::lower_bound(arc.begin(), arc.end(), station) - arc.begin());
+  };
+  const size_t ego_idx = index_at(ego_s);
+  if (ego_idx == 0 || ego_idx + 1 >= arc.size()) {
+    return false;
+  }
+  const auto & vehicle = planner_data_->parameters.vehicle_info;
+  const double max_curvature = vehicle.wheel_base_m > 0.0 && vehicle.max_steer_angle_rad > 0.0
+                                 ? std::tan(vehicle.max_steer_angle_rad) / vehicle.wheel_base_m
+                                 : 0.0;
+  const auto validate = [&](
+                          const ShiftedPath & candidate, const size_t first,
+                          const std::optional<double> max_check_arc_length) {
+    const auto & shifted = candidate.path.points;
+    for (size_t i = first; max_curvature > 0.0 && i + 1 < shifted.size(); ++i) {
+      const auto & from = shifted[i].point.pose;
+      const auto & to = shifted[i + 1].point.pose;
+      const double distance = autoware_utils::calc_distance2d(from, to);
+      const double yaw_difference = autoware_utils::normalize_radian(
+        tf2::getYaw(to.orientation) - tf2::getYaw(from.orientation));
+      if (std::abs(yaw_difference) > distance * max_curvature + 1e-6) {
+        return false;
+      }
+    }
+    const double clearance =
+      returning_now ? std::max(0.0, parameters_->lateral_margin - 1e-6) : 0.0;
+    const auto old_lanes = adjacent_lanelets_;
+    const auto old_side = adjacent_lane_is_left_;
+    const bool old_opposite = opposite_lane_borrowing_;
+    if (old_side && active_trailer_configuration_.geometries.empty()) {
+      updateAdjacentLaneContext(committed_shift_, &candidate.path);
+    }
+    if (
+      !hasOppositeLaneConflict() &&
+      (!active_target_ || !isAdjacentLaneOccupied(*active_target_, committed_shift_)) &&
+      validatePublishedRoadBoundary(candidate.path) == InfeasibleReason::NONE &&
+      validateCandidateObjectSafety(
+        candidate.path, clearance, nullptr, nullptr, max_check_arc_length) ==
+        InfeasibleReason::NONE &&
+      std::chrono::steady_clock::now() < deadline) {
+      if (isCommittedOrReturning()) {
+        committed_adjacent_lanelets_ = adjacent_lanelets_;
+        committed_side_ = adjacent_lane_is_left_;
+        committed_opposite_ = opposite_lane_borrowing_;
+      }
+      return true;
+    }
+    adjacent_lanelets_ = old_lanes;
+    adjacent_lane_is_left_ = old_side;
+    opposite_lane_borrowing_ = old_opposite;
+    return false;
+  };
+
+  if (returning_now) {
+    if (
+      max_curvature <= 0.0 || path.path.points.size() < 3 ||
+      path.path.points.size() != path.shift_length.size()) {
+      return false;
+    }
+    const auto ego = getEgoPose();
+    const auto base = autoware::motion_utils::calcLongitudinalOffsetPose(points, size_t{0}, ego_s);
+    if (!base) {
+      return false;
+    }
+    const double offset = autoware_utils::calc_lateral_deviation(*base, ego.position);
+    const double yaw = tf2::getYaw(ego.orientation);
+    const double heading_error =
+      autoware_utils::normalize_radian(yaw - tf2::getYaw(base->orientation));
+    if (std::abs(heading_error) > 0.35) {
+      return false;
+    }
+    const double slope = std::tan(heading_error);
+    const auto & committed = path.path.points;
+    const size_t nearest = planner_data_->findEgoIndex(committed);
+    const auto & before = committed[nearest == 0 ? nearest : nearest - 1].point.pose;
+    const auto & after = committed[std::min(nearest + 1, committed.size() - 1)].point.pose;
+    const double distance = autoware_utils::calc_distance2d(before, after);
+    const double curvature =
+      distance > 1e-3 ? autoware_utils::normalize_radian(
+                          tf2::getYaw(after.orientation) - tf2::getYaw(before.orientation)) /
+                          distance
+                      : 0.0;
+    const double second = curvature * std::pow(1.0 + slope * slope, 1.5);
+    const double min_span = parameters_->min_shifting_distance;
+    const bool need_hold = clear_s > ego_s;
+    const double hold_end = std::max(ego_s + min_span, clear_s);
+    // Finish regaining the borrowed offset before the front reaches the blocker.
+    // Spreading this transition all the way to the clearance point can cut
+    // through the near side of the obstacle even if the final return is late.
+    const double settle_end = std::clamp(conflict_start, ego_s + min_span, hold_end);
+    const double step = parameters_->return_extension_step;
+    const double return_span = extended_return_path_ ? min_span : length;
+    const size_t first_end =
+      index_at(std::max(end_s + step, (need_hold ? hold_end : ego_s) + return_span));
+    for (size_t end = first_end; end < arc.size() && arc[end] <= cap_s;
+         end = std::max(end + 1, index_at(arc[end] + step - 1e-6))) {
+      for (const double hold_offset : {offset, committed_shift_}) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+          return false;
+        }
+        const double first_end_s = need_hold ? settle_end : arc[end];
+        const lateral_transition::LateralSegment first(
+          offset, slope, second, need_hold ? hold_offset : 0.0, first_end_s - ego_s);
+        const lateral_transition::LateralSegment last(
+          hold_offset, 0.0, 0.0, 0.0, std::max(1e-3, arc[end] - hold_end));
+        ShiftedPath candidate;
+        candidate.path = reference_path_;
+        candidate.path.points.clear();
+        // Keep the travelled prefix. Replace the samples nearest the splice with
+        // an exact ego anchor and a short approach that matches its tangent.
+        constexpr double approach = 0.75;
+        for (size_t i = 0; i < committed.size(); ++i) {
+          if (station(committed[i].point.pose.position) >= ego_s - 1.5 * approach) {
+            break;
+          }
+          candidate.path.points.push_back(committed[i]);
+          candidate.shift_length.push_back(path.shift_length.at(i));
+        }
+        auto anchor = points[ego_idx - 1];
+        anchor.point.longitudinal_velocity_mps = std::min(
+          anchor.point.longitudinal_velocity_mps, points[ego_idx].point.longitudinal_velocity_mps);
+        anchor.point.pose = autoware_utils::calc_offset_pose(
+          ego, -approach, 0.5 * curvature * approach * approach, 0.0);
+        anchor.point.pose.orientation =
+          autoware_utils::create_quaternion_from_yaw(yaw - curvature * approach);
+        const size_t splice = candidate.path.points.size();
+        candidate.path.points.push_back(anchor);
+        candidate.shift_length.push_back(offset - slope * approach);
+        anchor.point.pose = ego;
+        candidate.path.points.push_back(anchor);
+        candidate.shift_length.push_back(offset);
+        const auto append = [&](auto point, const double sample_s) {
+          const bool finishing = need_hold && sample_s > hold_end;
+          const auto & part = finishing ? last : first;
+          const double ds = sample_s - (finishing ? hold_end : ego_s);
+          const double lateral = part.value(ds);
+          const double reference_heading = tf2::getYaw(point.point.pose.orientation);
+          point.point.pose = autoware_utils::calc_offset_pose(point.point.pose, 0.0, lateral, 0.0);
+          point.point.pose.orientation = autoware_utils::create_quaternion_from_yaw(
+            reference_heading + std::atan(part.slope(ds)));
+          candidate.path.points.push_back(std::move(point));
+          candidate.shift_length.push_back(lateral);
+        };
+        // The measured splice may be much shorter than the regular output interval.
+        // Sample it explicitly so both turns survive downstream spline resampling.
+        constexpr double splice_interval = 0.25;
+        if (need_hold) {
+          for (double sample_s = ego_s + splice_interval;
+               sample_s < settle_end + 0.5 * splice_interval; sample_s += splice_interval) {
+            const auto sample =
+              autoware::motion_utils::calcLongitudinalOffsetPose(points, size_t{0}, sample_s);
+            if (sample) {
+              auto point = points[index_at(sample_s)];
+              point.point.pose = *sample;
+              append(std::move(point), sample_s);
+            }
+          }
+        }
+        const double sample_start = need_hold ? settle_end + 0.5 * splice_interval : ego_s + 0.25;
+        for (size_t i = index_at(sample_start); i < points.size(); ++i) {
+          append(points[i], arc[i]);
+        }
+        if (need_hold) {
+          // Match lane-change avoidance's fallback lateral acceleration when no
+          // map is available. Apply the limit only through the compact splice.
+          constexpr double lateral_acceleration = 0.2;
+          auto & samples = candidate.path.points;
+          const size_t settle_sample = static_cast<size_t>(std::distance(
+            samples.begin(),
+            std::find_if(samples.begin() + splice + 2, samples.end(), [&](const auto & point) {
+              return station(point.point.pose.position) > settle_end + splice_interval;
+            })));
+          double peak_curvature = 0.0;
+          for (size_t i = splice; i + 1 < settle_sample; ++i) {
+            const auto & from = samples[i].point.pose;
+            const auto & to = samples[i + 1].point.pose;
+            const double distance = autoware_utils::calc_distance2d(from, to);
+            if (distance > 1e-6) {
+              peak_curvature = std::max(
+                peak_curvature, std::abs(
+                                  autoware_utils::normalize_radian(
+                                    tf2::getYaw(to.orientation) - tf2::getYaw(from.orientation))) /
+                                  distance);
+            }
+          }
+          if (peak_curvature > 1e-6) {
+            const auto speed_limit =
+              static_cast<float>(std::sqrt(lateral_acceleration / peak_curvature));
+            for (size_t i = splice; i < settle_sample; ++i) {
+              auto & speed = samples[i].point.longitudinal_velocity_mps;
+              speed = std::clamp(speed, -speed_limit, speed_limit);
+            }
+          }
+        }
+        const auto candidate_check_end_s = [&]() -> std::optional<double> {
+          if (candidate.path.points.size() < 2) {
+            return std::nullopt;
+          }
+          const double end_pos_s = autoware::motion_utils::calcSignedArcLength(
+            candidate.path.points, candidate.path.points.front().point.pose.position,
+            points[end].point.pose.position);
+          if (!std::isfinite(end_pos_s)) {
+            return std::nullopt;
+          }
+          return end_pos_s + calcPostReturnCheckMargin(return_span);
+        }();
+        if (validate(candidate, splice, candidate_check_end_s)) {
+          auto trial_lines = lines;
+          auto & tail = trial_lines.back();
+          tail.start = *base;
+          tail.end = points[end].point.pose;
+          tail.start_shift_length = offset;
+          path_shifter_.setShiftLines(trial_lines);
+          extended_return_path_ = candidate;
+          path = std::move(candidate);
+          RCLCPP_INFO(
+            getLogger(),
+            "[SIMPLE_AVOIDANCE] return delayed %.2f m phase=RETURNING advance=%.2f m "
+            "ego_speed=%.3f",
+            arc[end] - initial_end, arc[end] - end_s,
+            planner_data_->self_odometry->twist.twist.linear.x);
+          return true;
+        }
+        if (!need_hold) {
+          break;
+        }
+      }
+    }
+    return false;
+  }
+
+  for (double next_start = std::max(clear_s, start_s + parameters_->return_extension_step);
+       next_start + length <= cap_s && std::chrono::steady_clock::now() < deadline;
+       next_start += parameters_->return_extension_step) {
+    const size_t next_start_idx = index_at(next_start);
+    const size_t next_end_idx = index_at(arc[next_start_idx] + length);
+    if (next_end_idx >= arc.size() || arc[next_end_idx] > cap_s) {
+      break;
+    }
+
+    auto trial_lines = lines;
+    auto trial_shifter = path_shifter_;
+    auto & tail = trial_lines.back();
+    tail.start = points[next_start_idx].point.pose;
+    tail.end = points[next_end_idx].point.pose;
+    trial_shifter.setShiftLines(trial_lines);
+    ShiftedPath candidate;
+    if (!trial_shifter.generate(&candidate)) {
+      continue;
+    }
+    setOrientation(&candidate.path);
+    if (!validate(candidate, ego_idx, calcAvoidanceCheckEndS(candidate.path, trial_lines))) {
+      continue;
+    }
+    path_shifter_ = std::move(trial_shifter);
+    path = std::move(candidate);
+    RCLCPP_INFO(
+      getLogger(), "[SIMPLE_AVOIDANCE] return delayed %.2f m phase=HOLD_OFFSET advance=%.2f m",
+      arc[next_end_idx] - initial_end, arc[next_end_idx] - end_s);
+    return true;
+  }
+  return false;
 }
 
 bool SimpleAvoidanceModule::isGeneratedPathContinuous(const ShiftedPath & path) const
@@ -2299,7 +3039,7 @@ bool SimpleAvoidanceModule::isCommitmentDetected() const
     isWithinCommitmentWindow(distance_to_shift_start, commitment_lead_distance);
   const bool committed =
     within_commitment_window || ego_idx >= shift_lines.front().start_idx || isEgoOnShiftLine() ||
-    std::abs(ego_shift) > parameters_->lateral_execution_threshold ||
+    std::abs(actual_lateral_offset) > parameters_->lateral_execution_threshold ||
     std::abs(path_shifter_.getBaseOffset()) > parameters_->lateral_execution_threshold;
   RCLCPP_INFO_THROTTLE(
     getLogger(), *clock_, 1000,
@@ -2327,32 +3067,159 @@ bool SimpleAvoidanceModule::hasReusablePreviousPath() const
            prev_output_.path.points.back().point.pose.position) >= minimum_forward_coverage;
 }
 
-void SimpleAvoidanceModule::updateAdjacentLaneContext(const double shift_length)
+// Select the continuous range between the first and last source boundaries touched by
+// the body. Intermediate lanes may be traversed wholly within the neighbor.
+lanelet::ConstLanelets requiredBorrowSources(
+  const lanelet::ConstLanelets & sources, const bool left, const PathWithLaneId & path,
+  const size_t first, const autoware_utils::LinearRing2d & body, const double margin)
+{
+  if (first >= path.points.size() || body.empty()) {
+    return {};
+  }
+  double radius = 0.0;
+  for (const auto & p : body) {
+    radius = std::max(radius, std::hypot(p.x(), p.y()));
+  }
+  size_t begin = sources.size();
+  size_t end = 0;
+  for (size_t n = 0; n < sources.size(); ++n) {
+    autoware_utils::LineString2d line;
+    appendLaneletBoundary(line, left ? sources[n].leftBound() : sources[n].rightBound());
+    BoundaryRTree tree;
+    insertLineSegments(line, tree);
+    for (size_t i = first; i < path.points.size(); ++i) {
+      const auto & from = path.points[i == first ? i : i - 1].point.pose;
+      const auto & to = path.points[i].point.pose;
+      const autoware_utils::Segment2d segment{
+        {from.position.x, from.position.y}, {to.position.x, to.position.y}};
+      const auto box = boost::geometry::return_envelope<autoware_utils::Box2d>(segment);
+      const auto query = boost::geometry::index::intersects(expandBox(box, radius + margin));
+      if (tree.qbegin(query) == tree.qend()) {
+        continue;
+      }
+      // Enclose intermediate rotations as well as translations between path samples.
+      const auto delta = std::abs(
+        autoware_utils::normalize_radian(
+          tf2::getYaw(to.orientation) - tf2::getYaw(from.orientation)));
+      const auto steps = std::max(1, static_cast<int>(std::ceil(delta / (M_PI / 180.0))));
+      const double padding = margin + radius * (1.0 - std::cos(delta / (2.0 * steps)));
+      auto previous = autoware_utils::transform_vector(body, autoware_utils::pose2transform(from));
+      bool touched = false;
+      for (int step = 1; step <= steps && !touched; ++step) {
+        const auto pose = autoware_utils::calc_interpolated_pose(
+          from, to, static_cast<double>(step) / steps, false);
+        auto next = autoware_utils::transform_vector(body, autoware_utils::pose2transform(pose));
+        autoware_utils::MultiPoint2d corners;
+        corners.insert(corners.end(), previous.begin(), previous.end());
+        corners.insert(corners.end(), next.begin(), next.end());
+        autoware_utils::Polygon2d swept;
+        boost::geometry::convex_hull(corners, swept);
+        for (auto it = tree.qbegin(query); it != tree.qend(); ++it) {
+          if (boost::geometry::distance(swept, *it) <= padding) {
+            touched = true;
+            break;
+          }
+        }
+        previous = std::move(next);
+      }
+      if (touched) {
+        begin = std::min(begin, n);
+        end = n;
+        break;
+      }
+    }
+  }
+  if (begin == sources.size()) {
+    return {};
+  }
+  return {sources.begin() + begin, sources.begin() + end + 1};
+}
+
+void SimpleAvoidanceModule::updateAdjacentLaneContext(
+  const double shift_length, const PathWithLaneId * candidate)
 {
   adjacent_lanelets_.clear();
   adjacent_lane_is_left_.reset();
+  opposite_lane_borrowing_ = false;
   if (
     std::abs(shift_length) < 1.0e-3 || current_lanelets_.empty() || !planner_data_->route_handler) {
     return;
   }
 
-  lanelet::ConstLanelet current_lane;
-  const auto & ego_pose = planner_data_->self_odometry->pose.pose;
-  if (!planner_data_->route_handler->getClosestLaneletWithinRoute(ego_pose, &current_lane)) {
-    return;
-  }
-
   const bool borrow_left = shift_length > 0.0;
-  const auto adjacent_lane =
-    borrow_left ? planner_data_->route_handler->getLeftLanelet(current_lane, false, false)
-                : planner_data_->route_handler->getRightLanelet(current_lane, false, false);
-  if (!adjacent_lane.has_value()) {
+  const auto & handler = *planner_data_->route_handler;
+  const auto graph = handler.getRoutingGraphPtr();
+  if (!graph) {
     return;
   }
 
-  adjacent_lanelets_ = planner_data_->route_handler->getLaneletSequence(
-    *adjacent_lane, ego_pose, planner_data_->parameters.backward_path_length,
-    planner_data_->parameters.forward_path_length);
+  lanelet::ConstLanelets adjacent;
+  std::optional<bool> opposite;
+  const auto sources = candidate && !candidate->points.empty()
+                         ? requiredBorrowSources(
+                             current_lanelets_, borrow_left, *candidate,
+                             planner_data_->findEgoIndex(candidate->points),
+                             planner_data_->parameters.vehicle_info.createFootprint(),
+                             parameters_->road_boundary_margin)
+                         : current_lanelets_;
+  for (const auto & source : sources) {
+    const auto boundary = borrow_left ? source.leftBound() : source.rightBound();
+    const auto matches_boundary = [&](const auto & neighbor) {
+      return (borrow_left ? neighbor.rightBound() : neighbor.leftBound()).id() == boundary.id();
+    };
+    const auto same = borrow_left ? graph->left(source) : graph->right(source);
+    std::optional<lanelet::ConstLanelet> neighbor;
+    bool is_opposite = false;
+    if (same && matches_boundary(*same)) {
+      neighbor = *same;
+    } else if (
+      parameters_->enable_opposite_lane_borrowing &&
+      active_trailer_configuration_.geometries.empty() &&
+      boundary.attributeOr("subtype", std::string{}) == "dashed") {
+      const auto candidates = borrow_left ? handler.getLeftOppositeLanelets(source)
+                                          : handler.getRightOppositeLanelets(source);
+      if (candidates.size() == 1 && matches_boundary(candidates.front().invert())) {
+        neighbor = candidates.front().invert();
+        is_opposite = true;
+      }
+    }
+    if (!neighbor || (opposite && *opposite != is_opposite)) {
+      std::string sequence;
+      for (const auto & lane : sources) {
+        sequence += std::to_string(lane.id()) + " ";
+      }
+      RCLCPP_INFO_THROTTLE(
+        getLogger(), *clock_, 500,
+        "[SIMPLE_BORROW] target=%s side=%s sources=[%s] first_failed_lane=%ld boundary=%ld "
+        "subtype=%s reason=%s",
+        active_target_ ? active_target_->uuid.c_str() : "unset", borrow_left ? "left" : "right",
+        sequence.c_str(), source.id(), boundary.id(),
+        boundary.attributeOr("subtype", std::string{}).c_str(),
+        neighbor ? "direction_change"
+                 : (boundary.attributeOr("subtype", std::string{}) == "dashed"
+                      ? "no_neighbor"
+                      : "boundary_not_crossable"));
+      return;
+    }
+    opposite = is_opposite;
+    if (!adjacent.empty()) {
+      if (adjacent.back().id() == neighbor->id()) {
+        continue;
+      }
+      if (
+        adjacent.back().leftBound().back().id() != neighbor->leftBound().front().id() ||
+        adjacent.back().rightBound().back().id() != neighbor->rightBound().front().id()) {
+        RCLCPP_INFO_THROTTLE(
+          getLogger(), *clock_, 500,
+          "[SIMPLE_BORROW] reason=disconnected first_failed_lane=%ld boundary=%ld", source.id(),
+          boundary.id());
+        return;
+      }
+    }
+    adjacent.push_back(*neighbor);
+  }
+  adjacent_lanelets_ = std::move(adjacent);
+  opposite_lane_borrowing_ = opposite.value_or(false);
   if (!adjacent_lanelets_.empty()) {
     adjacent_lane_is_left_ = borrow_left;
   }
@@ -2373,25 +3240,156 @@ bool SimpleAvoidanceModule::isAdjacentLaneOccupied(
     parameters_->min_shifting_distance);
   const double corridor_end = target.longitudinal_distance + target.object_half_length +
                               parameters_->return_distance_after_object + transition_distance;
-  const double corridor_start = -planner_data_->parameters.backward_path_length;
+  // Only check from ego rear bumper forward; ignore static objects (handled by swept-path
+  // collision checking in validateCandidateObjectSafety).
+  const double corridor_start = -std::max(0.0, planner_data_->parameters.base_link2rear);
 
   for (const auto & object : planner_data_->dynamic_object->objects) {
     const auto uuid = autoware_utils_uuid::to_hex_string(object.object_id);
-    if (uuid == target.uuid || !isObjectOverlappingLanelets(object, adjacent_lanelets_)) {
+    if (uuid == target.uuid) {
+      continue;
+    }
+    const auto & velocity = object.kinematics.initial_twist_with_covariance.twist.linear;
+    if (std::hypot(velocity.x, velocity.y) < parameters_->th_moving_speed) {
+      continue;
+    }
+    if (!isObjectOverlappingLanelets(object, adjacent_lanelets_)) {
       continue;
     }
     const auto & position = object.kinematics.initial_pose_with_covariance.pose.position;
     const double longitudinal = autoware::motion_utils::calcSignedArcLength(
       reference_path_.points, planner_data_->self_odometry->pose.pose.position, position);
     if (longitudinal >= corridor_start && longitudinal <= corridor_end) {
+      RCLCPP_INFO_THROTTLE(
+        getLogger(), *clock_, 500, "[SIMPLE_BORROW] reason=occupied target=%s object=%s",
+        target.uuid.c_str(), uuid.c_str());
       return true;
     }
   }
   return false;
 }
 
+bool SimpleAvoidanceModule::hasOppositeLaneConflict() const
+{
+  if (!opposite_lane_borrowing_) {
+    unknown_opposite_confirm_counts_.clear();
+    return false;
+  }
+  if (!planner_data_->dynamic_object) {
+    return true;
+  }
+
+  const double rear_limit = -std::max(0.0, planner_data_->parameters.base_link2rear);
+  const auto ego_pos = planner_data_->self_odometry->pose.pose.position;
+  std::unordered_map<std::string, size_t> next_unknown_counts;
+  constexpr size_t unknown_confirm_frames = 2;
+
+  for (auto object : planner_data_->dynamic_object->objects) {
+    const auto uuid = autoware_utils_uuid::to_hex_string(object.object_id);
+    // Exclude the active avoidance target itself so wide targets touching the centerline cannot
+    // self-lock opposite-lane borrowing.
+    if (active_target_.has_value() && uuid == active_target_->uuid) {
+      continue;
+    }
+    const auto & velocity = object.kinematics.initial_twist_with_covariance.twist.linear;
+    // Skip stationary objects: swept-path collision checks in validateCandidateObjectSafety
+    // determine whether any static object actually intrudes into the planned avoidance corridor.
+    if (std::hypot(velocity.x, velocity.y) < parameters_->th_moving_speed) {
+      continue;
+    }
+
+    const auto is_forward_point = [&](const geometry_msgs::msg::Point & point) {
+      if (reference_path_.points.size() < 2) {
+        return true;
+      }
+      const double lon =
+        autoware::motion_utils::calcSignedArcLength(reference_path_.points, ego_pos, point);
+      return lon >= rear_limit;
+    };
+
+    const char * hit_detail = nullptr;
+    const auto & current_pos = object.kinematics.initial_pose_with_covariance.pose.position;
+    if (
+      is_forward_point(current_pos) && isObjectOverlappingLanelets(object, adjacent_lanelets_)) {
+      hit_detail = "current_footprint";
+    } else {
+      bool has_prediction = false;
+      for (const auto & predicted : object.kinematics.predicted_paths) {
+        has_prediction |= predicted.path.size() >= 2;
+        for (const auto & pose : predicted.path) {
+          object.kinematics.initial_pose_with_covariance.pose = pose;
+          if (
+            is_forward_point(pose.position) &&
+            isObjectOverlappingLanelets(object, adjacent_lanelets_)) {
+            hit_detail = "predicted_footprint";
+            break;
+          }
+        }
+        if (hit_detail != nullptr) {
+          break;
+        }
+      }
+      if (hit_detail == nullptr && !has_prediction && is_forward_point(current_pos)) {
+        hit_detail = "missing_prediction";
+      }
+    }
+
+    if (hit_detail == nullptr) {
+      continue;
+    }
+
+    const bool is_unknown =
+      object.classification.empty() ||
+      object.classification.front().label ==
+        autoware_perception_msgs::msg::ObjectClassification::UNKNOWN;
+    if (is_unknown) {
+      const size_t count = unknown_opposite_confirm_counts_[uuid] + 1;
+      next_unknown_counts[uuid] = count;
+      if (count < unknown_confirm_frames) {
+        continue;
+      }
+    }
+
+    unknown_opposite_confirm_counts_ = std::move(next_unknown_counts);
+    RCLCPP_INFO_THROTTLE(
+      getLogger(), *clock_, 500, "[SIMPLE_BORROW] reason=opposite_conflict detail=%s object=%s",
+      hit_detail, uuid.c_str());
+    return true;
+  }
+
+  unknown_opposite_confirm_counts_ = std::move(next_unknown_counts);
+  return false;
+}
+
+double SimpleAvoidanceModule::calcPostReturnCheckMargin(const double return_length) const
+{
+  const double front = std::max(0.0, planner_data_->parameters.base_link2front);
+  return std::max(parameters_->return_distance_after_object, return_length - front);
+}
+
+std::optional<double> SimpleAvoidanceModule::calcAvoidanceCheckEndS(
+  const PathWithLaneId & path, const ShiftLineArray & shift_lines) const
+{
+  if (path.points.size() < 2 || shift_lines.empty()) {
+    return std::nullopt;
+  }
+  const auto & returning = shift_lines.back();
+  if (std::abs(returning.end_shift_length) > 1e-3) {
+    return std::nullopt;
+  }
+  const double start_s = autoware::motion_utils::calcSignedArcLength(
+    path.points, path.points.front().point.pose.position, returning.start.position);
+  const double end_s = autoware::motion_utils::calcSignedArcLength(
+    path.points, path.points.front().point.pose.position, returning.end.position);
+  if (!std::isfinite(start_s) || !std::isfinite(end_s) || end_s <= start_s) {
+    return std::nullopt;
+  }
+  return end_s + calcPostReturnCheckMargin(end_s - start_s);
+}
+
 InfeasibleReason SimpleAvoidanceModule::validateCandidateObjectSafety(
-  const PathWithLaneId & path) const
+  const PathWithLaneId & path, const double clearance, size_t * conflict_index,
+  size_t * object_index, const std::optional<double> max_check_arc_length) const
 {
   if (!planner_data_->dynamic_object || path.points.empty()) {
     return InfeasibleReason::NONE;
@@ -2405,27 +3403,52 @@ InfeasibleReason SimpleAvoidanceModule::validateCandidateObjectSafety(
 
   const auto local_footprint = planner_data_->parameters.vehicle_info.createFootprint();
   const size_t ego_index = planner_data_->findEgoIndex(path.points);
-  const double sample_interval = std::max(0.05, parameters_->boundary_check_resample_interval);
-  double accumulated_distance = sample_interval;
-  for (size_t i = ego_index; i < path.points.size(); ++i) {
-    if (i > ego_index) {
-      accumulated_distance += autoware_utils::calc_distance2d(
-        path.points.at(i - 1).point.pose, path.points.at(i).point.pose);
-    }
-    if (i + 1 < path.points.size() && accumulated_distance < sample_interval) {
-      continue;
-    }
-    accumulated_distance = 0.0;
+  const auto footprint_at = [&](const auto & pose) {
     autoware_utils::Polygon2d footprint;
-    footprint.outer() = autoware_utils::transform_vector(
-      local_footprint, autoware_utils::pose2transform(path.points.at(i).point.pose));
+    footprint.outer() =
+      autoware_utils::transform_vector(local_footprint, autoware_utils::pose2transform(pose));
     boost::geometry::correct(footprint);
-    if (
-      std::any_of(object_polygons.begin(), object_polygons.end(), [&](const auto & object_polygon) {
-        return !boost::geometry::disjoint(footprint, object_polygon);
-      })) {
-      return InfeasibleReason::VEHICLE_COLLISION;
+    return footprint;
+  };
+  auto previous = footprint_at(getEgoPose());
+  const auto ego_s = autoware::motion_utils::calcSignedArcLength(
+    path.points, path.points[ego_index].point.pose.position, getEgoPose().position);
+  const size_t first =
+    ego_s > 0.0 && ego_index + 1 < path.points.size() ? ego_index + 1 : ego_index;
+  double current_s = 0.0;
+  for (size_t i = 1; i <= first && i < path.points.size(); ++i) {
+    current_s += autoware_utils::calc_distance2d(path.points[i - 1], path.points[i]);
+  }
+  for (size_t i = first; i < path.points.size(); ++i) {
+    if (i > first) {
+      current_s += autoware_utils::calc_distance2d(path.points[i - 1], path.points[i]);
     }
+    if (max_check_arc_length && current_s > *max_check_arc_length) {
+      break;
+    }
+    auto footprint = footprint_at(path.points[i].point.pose);
+    autoware_utils::MultiPoint2d corners;
+    corners.insert(corners.end(), previous.outer().begin(), previous.outer().end());
+    corners.insert(corners.end(), footprint.outer().begin(), footprint.outer().end());
+    autoware_utils::Polygon2d swept;
+    boost::geometry::convex_hull(corners, swept);
+    for (size_t j = 0; j < object_polygons.size(); ++j) {
+      const auto & polygon = object_polygons[j];
+      if (
+        !boost::geometry::disjoint(swept, polygon) ||
+        (clearance > 0.0 && boost::geometry::distance(swept, polygon) < clearance)) {
+        RCLCPP_INFO_THROTTLE(
+          getLogger(), *clock_, 500,
+          "[SIMPLE_BORROW] reason=vehicle_collision object=%s path_index=%zu",
+          autoware_utils_uuid::to_hex_string(planner_data_->dynamic_object->objects[j].object_id)
+            .c_str(),
+          i);
+        if (conflict_index) *conflict_index = i;
+        if (object_index) *object_index = j;
+        return InfeasibleReason::VEHICLE_COLLISION;
+      }
+    }
+    previous = std::move(footprint);
   }
   return InfeasibleReason::NONE;
 }
@@ -2450,6 +3473,9 @@ BehaviorModuleOutput SimpleAvoidanceModule::handlePathGenerationFailure(
   logPassThroughDetails(
     getLogger(), *clock_, InfeasibleReason::PATH_GENERATION_FAILED, debug_info, *parameters_,
     planner_data_->parameters.vehicle_width / 2.0);
+  if (isCommittedOrReturning()) {
+    return stopCommitted(InfeasibleReason::PATH_GENERATION_FAILED);
+  }
   const auto now = clock_->now();
   if (!path_generation_failure_started_.has_value()) {
     path_generation_failure_started_ = now;
@@ -2469,8 +3495,7 @@ BehaviorModuleOutput SimpleAvoidanceModule::handlePathGenerationFailure(
     path_shifter_.setShiftLines({});
     prev_output_ = ShiftedPath{};
     path_generation_failure_started_.reset();
-    debug_data_.last_reason = InfeasibleReason::PATH_GENERATION_FAILED;
-    return make_safe_stop_output();
+    return passThrough(InfeasibleReason::PATH_GENERATION_FAILED, debug_info);
   }
   if (decision.action == AvoidanceLifecycleAction::KEEP_LAST_VALID_PATH) {
     // A previously valid path is not safe to reuse after the current candidate failed: its
@@ -2491,11 +3516,6 @@ BehaviorModuleOutput SimpleAvoidanceModule::passThrough(
   logPassThroughDetails(getLogger(), *clock_, reason, debug_info, *parameters_, ego_half_width);
 
   auto output = getPreviousModuleOutput();
-  if (
-    hasReusablePreviousPath() &&
-    validateVehicleRoadBoundary(prev_output_.path) == InfeasibleReason::NONE) {
-    return adjustDrivableArea(prev_output_);
-  }
   if (output.path.points.empty() && !reference_path_.points.empty()) {
     output.path = reference_path_;
     output.reference_path = reference_path_;
@@ -2506,31 +3526,59 @@ BehaviorModuleOutput SimpleAvoidanceModule::passThrough(
   return output;
 }
 
+PathWithLaneId SimpleAvoidanceModule::cropOutputPath(PathWithLaneId path) const
+{
+  if (!path.points.empty()) {
+    const auto & p = planner_data_->parameters;
+    path.points = autoware::motion_utils::cropPoints(
+      path.points, getEgoPose().position, planner_data_->findEgoSegmentIndex(path.points),
+      p.forward_path_length, p.backward_path_length + p.input_path_interval);
+  }
+  return path;
+}
+
+InfeasibleReason SimpleAvoidanceModule::validatePublishedRoadBoundary(
+  const PathWithLaneId & path) const
+{
+  const auto raw = validateVehicleRoadBoundary(path);
+  const double interval = planner_data_->parameters.output_path_interval;
+  if (raw != InfeasibleReason::NONE || !std::isfinite(interval) || interval <= 0.0) {
+    return raw;
+  }
+  // The manager recomputes headings with a spline after dispatching the modules. Check
+  // those headings too: a rear corner may cross the source boundary even when the shift
+  // line and its unsampled footprint stay inside.
+  auto cropped = cropOutputPath(path);
+  if (cropped.points.size() < 2) {
+    return InfeasibleReason::PATH_GENERATION_FAILED;
+  }
+  const auto published = utils::resamplePathWithSpline(cropped, interval, true);
+  return validateVehicleRoadBoundary(published);
+}
+
 BehaviorModuleOutput SimpleAvoidanceModule::adjustDrivableArea(const ShiftedPath & path) const
 {
-  if (path.path.points.empty()) {
-    return make_safe_stop_output();
-  }
-
   auto out = getPreviousModuleOutput();
-  const auto & p = planner_data_->parameters;
   const auto & dp = planner_data_->drivable_area_expansion_parameters;
-
-  auto output_path = path.path;
-  const size_t current_seg_idx = planner_data_->findEgoSegmentIndex(output_path.points);
-  const auto & current_pose = planner_data_->self_odometry->pose.pose;
-  output_path.points = autoware::motion_utils::cropPoints(
-    output_path.points, current_pose.position, current_seg_idx, p.forward_path_length,
-    p.backward_path_length + p.input_path_interval);
+  auto output_path = cropOutputPath(path.path);
   if (output_path.points.empty()) {
     return make_safe_stop_output();
   }
 
-  const auto drivable_lanes =
-    adjacent_lanelets_.empty()
-      ? utils::generateDrivableLanes(current_lanelets_)
-      : utils::lane_change::generateDrivableLanes(
-          *planner_data_->route_handler, current_lanelets_, adjacent_lanelets_);
+  auto drivable_lanes = utils::generateDrivableLanes(current_lanelets_);
+  if (adjacent_lane_is_left_) {
+    const bool left = *adjacent_lane_is_left_;
+    for (auto & lanes : drivable_lanes) {
+      const auto boundary_id =
+        (left ? lanes.left_lane.leftBound() : lanes.right_lane.rightBound()).id();
+      for (const auto & adjacent : adjacent_lanelets_) {
+        if ((left ? adjacent.rightBound() : adjacent.leftBound()).id() == boundary_id) {
+          (left ? lanes.left_lane : lanes.right_lane) = adjacent;
+          break;
+        }
+      }
+    }
+  }
   const auto shorten_lanes = utils::cutOverlappedLanes(output_path, drivable_lanes);
   if (output_path.points.empty()) {
     return make_safe_stop_output();
@@ -2538,7 +3586,11 @@ BehaviorModuleOutput SimpleAvoidanceModule::adjustDrivableArea(const ShiftedPath
   const auto expanded_lanes =
     utils::expandLanelets(shorten_lanes, 0.0, 0.0, dp.drivable_area_types_to_skip);
 
-  out.path = output_path;
+  for (auto & point : output_path.points) {
+    point.point.longitudinal_velocity_mps =
+      std::clamp(point.point.longitudinal_velocity_mps, -2.0F, 2.0F);
+  }
+  out.path = std::move(output_path);
   if (!reference_path_.points.empty()) {
     out.reference_path = reference_path_;
   }
@@ -2549,6 +3601,118 @@ BehaviorModuleOutput SimpleAvoidanceModule::adjustDrivableArea(const ShiftedPath
     utils::combineDrivableAreaInfo(getPreviousModuleOutput().drivable_area_info, new_drivable_area);
   out.drivable_area_info.is_already_expanded = true;
   return out;
+}
+
+void SimpleAvoidanceModule::prepareUnarticulatedPath(const AvoidanceTarget & target)
+{
+  const double ego_half_width = planner_data_->parameters.vehicle_width / 2.0;
+  std::vector<PreparedPath> lateral_shortage;
+  std::optional<PreparedPath> blocked_return;
+
+  const auto generate = [&](const ShiftLengthResult & shift, const double minimum_transition) {
+    const auto proposed = buildShiftLines(target, shift.shift_length, 0.0, minimum_transition);
+    if (proposed.empty()) {
+      return std::optional<PreparedPath>{};
+    }
+    PreparedPath trial;
+    trial.shift = shift;
+    trial.lines = mergeShiftLines(path_shifter_.getShiftLines(), proposed);
+    auto shifter = path_shifter_;
+    shifter.setShiftLines(trial.lines);
+    if (!shifter.generate(&trial.path) || trial.path.path.points.empty()) {
+      return std::optional<PreparedPath>{};
+    }
+    setOrientation(&trial.path.path);
+    return std::optional<PreparedPath>{std::move(trial)};
+  };
+  const auto source_fits = [&](PreparedPath & trial) {
+    if (
+      validateCandidateObjectSafety(
+        trial.path.path, 0.0, nullptr, nullptr,
+        calcAvoidanceCheckEndS(trial.path.path, trial.lines)) == InfeasibleReason::NONE) {
+      prepared_path_ = std::move(trial);
+      return true;
+    }
+    if (!blocked_return) {
+      blocked_return = std::move(trial);
+    }
+    return false;
+  };
+
+  // Try both minimum offsets against the source lane before considering any borrowed lane.
+  for (const bool left : {target.lateral_offset < 0.0, target.lateral_offset >= 0.0}) {
+    const auto shift = calcShiftLength(target, *parameters_, ego_half_width, left);
+    if (shift.reason != InfeasibleReason::NONE) {
+      continue;
+    }
+    // Prefer the gentler in-lane geometry before committing. A short path that just fits at
+    // one output sample phase can exceed the road boundary when the crop rolls forward.
+    constexpr double in_lane_transition_distance = 8.0;
+    auto gentle = generate(shift, in_lane_transition_distance);
+    const bool gentle_fits_road =
+      gentle && validatePublishedRoadBoundary(gentle->path.path) == InfeasibleReason::NONE;
+    if (gentle_fits_road && source_fits(*gentle)) {
+      return;
+    }
+
+    auto trial = generate(shift, 0.0);
+    if (!trial) {
+      continue;
+    }
+    const auto road = validatePublishedRoadBoundary(trial->path.path);
+    if (road == InfeasibleReason::NONE) {
+      if (source_fits(*trial)) {
+        return;
+      }
+    } else if (
+      !gentle_fits_road && (road == InfeasibleReason::ROAD_BOUNDARY ||
+                            road == InfeasibleReason::FOOTPRINT_OUT_OF_BOUNDARY)) {
+      lateral_shortage.push_back(std::move(*trial));
+    }
+  }
+
+  std::optional<PreparedPath> borrowed_blocked_return;
+  for (auto & trial : lateral_shortage) {
+    updateAdjacentLaneContext(trial.shift.shift_length, &trial.path.path);
+    if (
+      adjacent_lanelets_.empty() || hasOppositeLaneConflict() ||
+      isAdjacentLaneOccupied(target, trial.shift.shift_length)) {
+      continue;
+    }
+    const auto boundary_reason = validatePublishedRoadBoundary(trial.path.path);
+    if (boundary_reason != InfeasibleReason::NONE) {
+      RCLCPP_INFO_THROTTLE(
+        getLogger(), *clock_, 500,
+        "[SIMPLE_BORROW] target=%s side=%s reason=%s first_neighbor=%ld last_neighbor=%ld",
+        target.uuid.c_str(), trial.shift.shift_length > 0.0 ? "left" : "right",
+        toString(boundary_reason), adjacent_lanelets_.front().id(), adjacent_lanelets_.back().id());
+      continue;
+    }
+    if (
+      validateCandidateObjectSafety(
+        trial.path.path, 0.0, nullptr, nullptr,
+        calcAvoidanceCheckEndS(trial.path.path, trial.lines)) == InfeasibleReason::NONE) {
+      RCLCPP_INFO_THROTTLE(
+        getLogger(), *clock_, 500,
+        "[SIMPLE_BORROW] accepted target=%s side=%s first_neighbor=%ld last_neighbor=%ld",
+        target.uuid.c_str(), trial.shift.shift_length > 0.0 ? "left" : "right",
+        adjacent_lanelets_.front().id(), adjacent_lanelets_.back().id());
+      prepared_path_ = std::move(trial);
+      return;
+    }
+    if (!borrowed_blocked_return) {
+      borrowed_blocked_return = std::move(trial);
+    }
+  }
+  // A subsequent static object may block only the return. Let the existing return extension
+  // logic validate that alternative, without showing a colliding candidate in the preview.
+  if (!blocked_return && borrowed_blocked_return) {
+    updateAdjacentLaneContext(borrowed_blocked_return->shift.shift_length, &borrowed_blocked_return->path.path);
+    prepared_path_ = std::move(borrowed_blocked_return);
+  } else {
+    updateAdjacentLaneContext(0.0);
+    prepared_path_ = std::move(blocked_return);
+  }
 }
 
 BehaviorModuleOutput SimpleAvoidanceModule::plan()
@@ -2572,18 +3736,18 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
   debug_info.reference_path_points = reference_path_.points.size();
 
   if (reference_path_.points.size() < 2) {
+    if (isCommittedOrReturning()) {
+      return make_safe_stop_output();
+    }
     clearAvoidanceStateForPassThrough();
     debug_info.no_target = diagnoseNoTarget();
     return passThrough(InfeasibleReason::NO_TARGET, debug_info);
   }
 
-  if (lifecycle_state_ == AvoidanceLifecycleState::CANDIDATE && isCommitmentDetected()) {
-    lifecycle_state_ = AvoidanceLifecycleState::COMMITTED;
-  }
-
-  // updateData() refreshes the target every cycle, including during RETURNING. Keep the latest
-  // target here instead of suppressing it solely because the previous maneuver is returning.
   const auto target = active_target_;
+  if (isCommittedOrReturning()) {
+    return continueCommittedPath(debug_info);
+  }
   if (!target.has_value()) {
     debug_info.no_target = diagnoseNoTarget();
     clearAvoidanceStateForPassThrough();
@@ -2595,16 +3759,13 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
   debug_info.target = target;
 
   const double ego_half_width = planner_data_->parameters.vehicle_width / 2.0;
-  const auto shift_result = calcShiftLength(*target, *parameters_, ego_half_width);
-  updateAdjacentLaneContext(shift_result.shift_length);
+  const auto shift_result =
+    prepared_path_ ? prepared_path_->shift : calcShiftLength(*target, *parameters_, ego_half_width);
+  if (!active_trailer_configuration_.geometries.empty()) {
+    updateAdjacentLaneContext(shift_result.shift_length);
+  }
   debug_info.shift = shift_result;
   if (shift_result.reason != InfeasibleReason::NONE) {
-    if (isCommittedOrReturning()) {
-      if (isLateralExecutionIncomplete()) {
-        return stopBeforeTarget(*target, InfeasibleReason::LATERAL_EXECUTION_LAG, debug_info);
-      }
-      return continueCommittedPath(debug_info);
-    }
     return stopBeforeTarget(*target, shift_result.reason, debug_info);
   }
 
@@ -2613,22 +3774,20 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
     checkFeasibility(*target, shift_result.shift_length, *parameters_, ego_speed);
   debug_info.feasibility = feasibility_result;
   if (feasibility_result.reason != InfeasibleReason::NONE) {
-    if (isCommittedOrReturning()) {
-      if (isLateralExecutionIncomplete()) {
-        return stopBeforeTarget(*target, InfeasibleReason::LATERAL_EXECUTION_LAG, debug_info);
-      }
-      return continueCommittedPath(debug_info);
-    }
     return stopBeforeTarget(*target, feasibility_result.reason, debug_info);
   }
-  if (isAdjacentLaneOccupied(*target, shift_result.shift_length)) {
+  if (hasOppositeLaneConflict() || isAdjacentLaneOccupied(*target, shift_result.shift_length)) {
     return stopBeforeTarget(*target, InfeasibleReason::ADJACENT_LANE_OCCUPIED, debug_info);
   }
 
   ShiftedPath shifted_path;
   ShiftLineArray shift_lines;
   const auto previous_path_shifter = path_shifter_;
-  if (active_trailer_configuration_.geometries.empty()) {
+  if (prepared_path_) {
+    shifted_path = prepared_path_->path;
+    shift_lines = prepared_path_->lines;
+    path_shifter_.setShiftLines(shift_lines);
+  } else if (active_trailer_configuration_.geometries.empty()) {
     const double planned_base_offset = path_shifter_.getBaseOffset();
     const double actual_ego_offset = getEgoLateralOffsetToReference();
     const double base_offset_error = std::abs(planned_base_offset - actual_ego_offset);
@@ -2695,21 +3854,28 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
         line.start.position.x, line.start.position.y, line.end.position.x, line.end.position.y);
     }
   }
-  if (!isGeneratedPathContinuous(shifted_path)) {
-    RCLCPP_WARN_THROTTLE(
-      getLogger(), *clock_, 1000,
-      "[SIMPLE_AVOIDANCE] path_generation_failed stage=path_continuity_failure "
-      "path_points=%zu reference_points=%zu",
-      shifted_path.path.points.size(), reference_path_.points.size());
-    path_shifter_ = previous_path_shifter;
-    return handlePathGenerationFailure(debug_info);
+  auto object_safety_reason = validateCandidateObjectSafety(
+    shifted_path.path, 0.0, nullptr, nullptr,
+    calcAvoidanceCheckEndS(shifted_path.path, shift_lines));
+  if (object_safety_reason == InfeasibleReason::VEHICLE_COLLISION && !shift_lines.empty()) {
+    const auto saved_anchor = initial_return_end_;
+    const double saved_shift = committed_shift_;
+    initial_return_end_ = shift_lines.back().end.position;
+    committed_shift_ = shift_result.shift_length;
+    const bool extended = tryExtendReturn(shifted_path);
+    if (extended) {
+      object_safety_reason = InfeasibleReason::NONE;
+      shift_lines = path_shifter_.getShiftLines();
+    } else {
+      initial_return_end_ = saved_anchor;
+      committed_shift_ = saved_shift;
+    }
   }
-  const auto object_safety_reason = validateCandidateObjectSafety(shifted_path.path);
   if (object_safety_reason != InfeasibleReason::NONE) {
     path_shifter_ = previous_path_shifter;
     return stopBeforeTarget(*target, object_safety_reason, debug_info);
   }
-  auto boundary_reason = validateVehicleRoadBoundary(shifted_path.path);
+  auto boundary_reason = validatePublishedRoadBoundary(shifted_path.path);
   if (
     adjacent_lanelets_.empty() &&
     (boundary_reason == InfeasibleReason::ROAD_BOUNDARY ||
@@ -2723,6 +3889,14 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
   debug_info.shift_lines_count = shift_lines.size();
 
   prev_output_ = shifted_path;
+  committed_source_lanelets_ = current_lanelets_;
+  committed_adjacent_lanelets_ = adjacent_lanelets_;
+  committed_side_ = adjacent_lane_is_left_;
+  committed_opposite_ = opposite_lane_borrowing_;
+  committed_shift_ = shift_result.shift_length;
+  if (!initial_return_end_ && !shift_lines.empty()) {
+    initial_return_end_ = shift_lines.back().end.position;
+  }
   ego_aligned_return_active_ = false;
   const bool was_committed = isCommittedOrReturning();
   lifecycle_state_ = was_committed || isCommitmentDetected() ? AvoidanceLifecycleState::COMMITTED
@@ -2760,60 +3934,15 @@ BehaviorModuleOutput SimpleAvoidanceModule::plan()
 
 CandidateOutput SimpleAvoidanceModule::planCandidate() const
 {
-  if (!active_target_.has_value() || reference_path_.points.empty()) {
-    return CandidateOutput(getPreviousModuleOutput().path);
-  }
-
-  const double ego_half_width = planner_data_->parameters.vehicle_width / 2.0;
-  const auto shift_result = calcShiftLength(*active_target_, *parameters_, ego_half_width);
-  if (shift_result.reason != InfeasibleReason::NONE) {
-    return CandidateOutput(getPreviousModuleOutput().path);
-  }
-  const auto ego_speed = std::abs(planner_data_->self_odometry->twist.twist.linear.x);
   if (
-    checkFeasibility(*active_target_, shift_result.shift_length, *parameters_, ego_speed).reason !=
-    InfeasibleReason::NONE) {
-    return CandidateOutput(getPreviousModuleOutput().path);
+    prepared_path_ &&
+    validateCandidateObjectSafety(
+      prepared_path_->path.path, 0.0, nullptr, nullptr,
+      calcAvoidanceCheckEndS(prepared_path_->path.path, prepared_path_->lines)) ==
+      InfeasibleReason::NONE) {
+    return CandidateOutput(prepared_path_->path.path);
   }
-
-  ShiftedPath shifted_path;
-  if (active_trailer_configuration_.geometries.empty()) {
-    auto path_shifter_local = path_shifter_;
-    const auto proposed_lines = buildShiftLines(*active_target_, shift_result.shift_length);
-    if (proposed_lines.empty()) {
-      RCLCPP_WARN_THROTTLE(
-        getLogger(), *clock_, 1000,
-        "[SIMPLE_AVOIDANCE] path_generation_failed stage=candidate_shift_line_generation");
-      return CandidateOutput(getPreviousModuleOutput().path);
-    }
-    path_shifter_local.setShiftLines(
-      mergeShiftLines(path_shifter_local.getShiftLines(), proposed_lines));
-    if (!path_shifter_local.generate(&shifted_path) || shifted_path.path.points.empty()) {
-      RCLCPP_WARN_THROTTLE(
-        getLogger(), *clock_, 1000,
-        "[SIMPLE_AVOIDANCE] path_generation_failed stage=candidate_path_shifter_failure "
-        "shift_lines=%zu reference_points=%zu",
-        proposed_lines.size(), reference_path_.points.size());
-      return CandidateOutput(getPreviousModuleOutput().path);
-    }
-    setOrientation(&shifted_path.path);
-  } else {
-    ShiftLineArray selected_lines;
-    InfeasibleReason failure_reason{InfeasibleReason::TRAILER_COLLISION};
-    const auto trailer_path = generateTrailerAwarePath(
-      *active_target_, shift_result.shift_length, selected_lines, failure_reason);
-    if (!trailer_path.has_value()) {
-      return CandidateOutput(getPreviousModuleOutput().path);
-    }
-    shifted_path = *trailer_path;
-  }
-  if (parameters_->publish_steering_diagnostics && !shifted_path.path.points.empty()) {
-    const size_t ego_index = planner_data_->findEgoIndex(shifted_path.path.points);
-    logPathSteeringDiagnostics(
-      getLogger(), "candidate_output", shifted_path.path, ego_index,
-      planner_data_->parameters.wheel_base);
-  }
-  return CandidateOutput(shifted_path.path);
+  return CandidateOutput(getPreviousModuleOutput().path);
 }
 
 PathWithLaneId SimpleAvoidanceModule::extendBackwardLength(

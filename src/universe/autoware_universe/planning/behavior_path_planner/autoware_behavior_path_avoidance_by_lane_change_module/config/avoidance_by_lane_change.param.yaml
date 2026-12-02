@@ -58,7 +58,7 @@
       # avoidance is performed for the object type with true
       target_object:
         car:
-          th_moving_speed: 1.0                         # [m/s]
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0                          # [s]
           max_expand_ratio: 0.0                        # [-]
           envelope_buffer_margin: 0.3                  # [m]
@@ -67,7 +67,7 @@
             hard_margin: 0.0                           # [m]
             hard_margin_for_parked_vehicle: 0.0        # [m]
         truck:
-          th_moving_speed: 1.0                         # 3.6km/h
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.3
@@ -76,7 +76,7 @@
             hard_margin: 0.0                           # [m]
             hard_margin_for_parked_vehicle: 0.0        # [m]
         bus:
-          th_moving_speed: 1.0                         # 3.6km/h
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.3
@@ -85,7 +85,7 @@
             hard_margin: 0.0                           # [m]
             hard_margin_for_parked_vehicle: 0.0        # [m]
         trailer:
-          th_moving_speed: 1.0                         # 3.6km/h
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.3
@@ -94,7 +94,7 @@
             hard_margin: 0.0                           # [m]
             hard_margin_for_parked_vehicle: 0.0        # [m]
         unknown:
-          th_moving_speed: 0.28                        # 1.0km/h
+          th_moving_speed: 0.4                        # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.3
@@ -103,7 +103,7 @@
             hard_margin: 0.0                           # [m]
             hard_margin_for_parked_vehicle: 0.0        # [m]
         bicycle:
-          th_moving_speed: 0.28                        # 1.0km/h
+          th_moving_speed: 0.4                        # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8
@@ -112,7 +112,7 @@
             hard_margin: 1.0                           # [m]
             hard_margin_for_parked_vehicle: 1.0        # [m]
         motorcycle:
-          th_moving_speed: 1.0                         # 3.6km/h
+          th_moving_speed: 0.4                         # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8
@@ -121,7 +121,7 @@
             hard_margin: 1.0                           # [m]
             hard_margin_for_parked_vehicle: 1.0        # [m]
         pedestrian:
-          th_moving_speed: 0.28                        # 1.0km/h
+          th_moving_speed: 0.4                        # [m/s]
           th_moving_time: 1.0
           max_expand_ratio: 0.0
           envelope_buffer_margin: 0.8

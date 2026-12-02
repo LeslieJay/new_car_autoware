@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "../src/borrow_sources.hpp"
+
 #include "autoware/behavior_path_simple_avoidance_module/scene.hpp"
 
 #include <autoware/route_handler/route_handler.hpp>
 #include <autoware/vehicle_info_utils/vehicle_info.hpp>
 #include <autoware_test_utils/autoware_test_utils.hpp>
 #include <autoware_test_utils/mock_data_parser.hpp>
+#include <tf2/utils.hpp>
 
 #include <gtest/gtest.h>
 
@@ -55,6 +58,43 @@ BehaviorModuleOutput makeStraightOutput(const size_t point_count = 4, const doub
   }
   output.reference_path = output.path;
   return output;
+}
+
+// The first lane permits a borrow, the following lane has a solid shared-side edge.
+TEST(BorrowWindow, SelectsOnlyBoundariesReachedByTheSweptBody)
+{
+  const auto source = [](const long id, const double begin, const double end) {
+    const auto side = [&](const double y) {
+      return lanelet::LineString3d(
+        lanelet::InvalId, {lanelet::Point3d(lanelet::InvalId, begin, y, 0.0),
+                           lanelet::Point3d(lanelet::InvalId, end, y, 0.0)});
+    };
+    return lanelet::Lanelet(id, side(2.0), side(-2.0));
+  };
+  const lanelet::ConstLanelets lanes{source(1, 0, 20), source(2, 20, 40)};
+  const autoware_utils::LinearRing2d body{{-1, -.5}, {-1, .5}, {1, .5}, {1, -.5}, {-1, -.5}};
+  auto path = makeStraightOutput(3).path;
+  path.points[0].point.pose.position.x = 10.0;
+  path.points[1].point.pose.position.x = 15.0;
+  path.points[1].point.pose.position.y = 2.0;
+  path.points[2].point.pose.position.x = 19.0;
+  auto needed = requiredBorrowSources(lanes, true, path, 0, body, 0.0);
+  ASSERT_EQ(needed.size(), 1U);
+  EXPECT_EQ(needed.front().id(), 1);
+  // Delay the return. This identical check must now include the second boundary.
+  path.points[1].point.pose.position.x = 20.5;
+  path.points[2].point.pose.position.x = 27.0;
+  needed = requiredBorrowSources(lanes, true, path, 0, body, 0.0);
+  ASSERT_EQ(needed.size(), 2U);
+  EXPECT_EQ(needed.back().id(), 2);
+  // Both sampled poses clear the boundary, but the segment sweeps across it.
+  path.points.resize(2);
+  path.points[0].point.pose.position.x = 24.0;
+  path.points[1].point.pose.position.x = 26.0;
+  path.points[1].point.pose.position.y = 4.0;
+  needed = requiredBorrowSources(lanes, true, path, 0, body, 0.0);
+  ASSERT_EQ(needed.size(), 1U);
+  EXPECT_EQ(needed.front().id(), 2);
 }
 
 void addStraightLaneBounds(BehaviorModuleOutput & output, const double half_width)
@@ -261,12 +301,12 @@ TEST_F(SimpleAvoidanceSceneTest, InfeasibleNewTargetStopsOnlyWhenLongitudinalSto
   planner_data->dynamic_object = makeStaticObstacle(8.0, 41);
   module.setPreviousModuleOutput(upstream_output);
   module.onEntry();
-  const auto stopped_output = module.run();
-  ASSERT_FALSE(stopped_output.path.points.empty());
+  const auto pass_through_infeasible = module.run();
+  ASSERT_FALSE(pass_through_infeasible.path.points.empty());
   EXPECT_TRUE(
-    std::any_of(
-      stopped_output.path.points.begin(), stopped_output.path.points.end(),
-      [](const auto & point) { return point.point.longitudinal_velocity_mps == 0.0; }));
+    std::all_of(
+      pass_through_infeasible.path.points.begin(), pass_through_infeasible.path.points.end(),
+      [](const auto & point) { return std::abs(point.point.pose.position.y) <= 1e-3; }));
 
   module.onExit();
   planner_data->dynamic_object = makeStaticObstacle(0.75, 42);
@@ -397,12 +437,44 @@ TEST_F(SimpleAvoidanceSceneTest, CandidateCanUseShiftSideAdjacentLaneAndPublishe
     module.onEntry();
     const auto occupied_output = module.run();
     ASSERT_FALSE(occupied_output.path.points.empty());
-    EXPECT_TRUE(
-      std::any_of(
-        occupied_output.path.points.begin(), occupied_output.path.points.end(),
-        [](const auto & point) { return point.point.longitudinal_velocity_mps == 0.0; }))
-      << "adjacent lane object speed=" << adjacent_object_speed;
+    ASSERT_EQ(occupied_output.path.points.size(), upstream.path.points.size());
+    for (size_t i = 0; i < occupied_output.path.points.size(); ++i) {
+      EXPECT_NEAR(
+        autoware_utils::calc_distance2d(
+          occupied_output.path.points[i].point.pose.position,
+          upstream.path.points[i].point.pose.position),
+        0.0, 1e-3)
+        << "occupied adjacent lane must not trigger borrowing; speed=" << adjacent_object_speed;
+    }
   }
+
+  auto narrow_objects = makeObstacleAt(upstream.path.points.at(20), 55);
+  auto & narrow = narrow_objects->objects.front();
+  narrow.shape.dimensions.y = 0.4;
+  auto & narrow_position = narrow.kinematics.initial_pose_with_covariance.pose.position;
+  narrow_position.y += 1.2;
+  narrow_objects->objects.push_back(
+    makeObstacleAt(adjacent_path.points.at(10), 56)->objects.front());
+  planner_data->dynamic_object = narrow_objects;
+  module.onExit();
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  const auto in_lane = module.run();
+  ASSERT_FALSE(in_lane.path.points.empty());
+  EXPECT_TRUE(
+    std::all_of(in_lane.path.points.begin(), in_lane.path.points.end(), [](const auto & point) {
+      return point.point.longitudinal_velocity_mps > 0.0;
+    }));
+  ASSERT_FALSE(in_lane.drivable_area_info.drivable_lanes.empty());
+  EXPECT_TRUE(
+    std::all_of(
+      in_lane.drivable_area_info.drivable_lanes.begin(),
+      in_lane.drivable_area_info.drivable_lanes.end(),
+      [](const auto & lanes) { return lanes.left_lane.id() == lanes.right_lane.id(); }));
+  EXPECT_TRUE(
+    std::any_of(in_lane.path.points.begin(), in_lane.path.points.end(), [](const auto & point) {
+      return point.point.pose.position.y < 1.5;
+    }));
 
   auto objects_with_distant_rear_object = makeObstacleAt(upstream.path.points.at(20), 51);
   auto rear_pose = adjacent_path.points.front();
@@ -420,7 +492,7 @@ TEST_F(SimpleAvoidanceSceneTest, CandidateCanUseShiftSideAdjacentLaneAndPublishe
       [](const auto & point) { return point.point.longitudinal_velocity_mps > 0.0; }));
 }
 
-TEST_F(SimpleAvoidanceSceneTest, CommittedAvoidancePassesThroughAfterTargetLoss)
+TEST_F(SimpleAvoidanceSceneTest, CommittedAvoidanceStopsAfterUnresolvedTargetLoss)
 {
   rclcpp::Node node{"simple_avoidance_committed_target_loss_test"};
   auto parameters = makeParameters();
@@ -496,27 +568,15 @@ TEST_F(SimpleAvoidanceSceneTest, CommittedAvoidancePassesThroughAfterTargetLoss)
     std::make_shared<autoware_perception_msgs::msg::PredictedObjects>();
   module.setPreviousModuleOutput(initial_upstream);
   const auto lost_target_output = module.run();
-  ASSERT_TRUE(is_driving_path(lost_target_output));
-  ASSERT_EQ(lost_target_output.path.points.size(), initial_upstream.path.points.size());
-  for (size_t i = 0; i < initial_upstream.path.points.size(); ++i) {
-    EXPECT_DOUBLE_EQ(
-      lost_target_output.path.points.at(i).point.pose.position.x,
-      initial_upstream.path.points.at(i).point.pose.position.x);
-    EXPECT_DOUBLE_EQ(
-      lost_target_output.path.points.at(i).point.pose.position.y,
-      initial_upstream.path.points.at(i).point.pose.position.y);
-    EXPECT_DOUBLE_EQ(
-      lost_target_output.path.points.at(i).point.longitudinal_velocity_mps,
-      initial_upstream.path.points.at(i).point.longitudinal_velocity_mps);
-  }
-
-  // The old implementation stayed in RETURNING and waited for the measured lateral offset to
-  // converge. The no-target fast path must finish the module in this same cycle instead.
+  ASSERT_FALSE(lost_target_output.path.points.empty());
+  // O2: when target disappears while ego is laterally offset in COMMITTED, transition to
+  // RETURNING and keep driving smoothly back to center instead of deadlocking at 0 m/s.
+  EXPECT_GT(lost_target_output.path.points.back().point.longitudinal_velocity_mps, 0.0);
   module.updateCurrentState();
-  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::SUCCESS);
+  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
 }
 
-TEST_F(SimpleAvoidanceSceneTest, PassedTargetPassesThroughImmediately)
+TEST_F(SimpleAvoidanceSceneTest, PassedTargetKeepsRunningWhileVehicleIsOffset)
 {
   rclcpp::Node node{"simple_avoidance_passed_target_test"};
   auto parameters = makeParameters();
@@ -565,24 +625,12 @@ TEST_F(SimpleAvoidanceSceneTest, PassedTargetPassesThroughImmediately)
   odometry->pose.pose.position.x = 35.0;
   module.setPreviousModuleOutput(upstream);
   const auto passed_output = module.run();
-  ASSERT_EQ(passed_output.path.points.size(), upstream.path.points.size());
-  for (size_t i = 0; i < upstream.path.points.size(); ++i) {
-    EXPECT_DOUBLE_EQ(
-      passed_output.path.points.at(i).point.pose.position.x,
-      upstream.path.points.at(i).point.pose.position.x);
-    EXPECT_DOUBLE_EQ(
-      passed_output.path.points.at(i).point.pose.position.y,
-      upstream.path.points.at(i).point.pose.position.y);
-    EXPECT_DOUBLE_EQ(
-      passed_output.path.points.at(i).point.longitudinal_velocity_mps,
-      upstream.path.points.at(i).point.longitudinal_velocity_mps);
-  }
-
+  ASSERT_FALSE(passed_output.path.points.empty());
   module.updateCurrentState();
-  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::SUCCESS);
+  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
 }
 
-TEST_F(SimpleAvoidanceSceneTest, TargetLossPassThroughAllowsNewObstacle)
+TEST_F(SimpleAvoidanceSceneTest, NewObstacleDelaysCommittedReturn)
 {
   rclcpp::Node node{"simple_avoidance_returning_new_target_test"};
   auto parameters = makeParameters();
@@ -600,15 +648,8 @@ TEST_F(SimpleAvoidanceSceneTest, TargetLossPassThroughAllowsNewObstacle)
   auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
   odometry->pose.pose.orientation.w = 1.0;
   odometry->twist.twist.linear.x = 1.0;
-  auto planner_data = std::make_shared<PlannerData>();
-  planner_data->self_odometry = odometry;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
   planner_data->dynamic_object = makeStaticObstacle(20.0, 31);
-  planner_data->parameters.vehicle_width = 1.0;
-  planner_data->parameters.backward_path_length = 10.0;
-  planner_data->parameters.forward_path_length = 100.0;
-  planner_data->parameters.input_path_interval = 1.0;
-  planner_data->parameters.ego_nearest_dist_threshold = 3.0;
-  planner_data->parameters.ego_nearest_yaw_threshold = 1.57;
   module.setData(planner_data);
 
   const auto upstream = makeStraightOutput(101);
@@ -623,42 +664,116 @@ TEST_F(SimpleAvoidanceSceneTest, TargetLossPassThroughAllowsNewObstacle)
   module.setPreviousModuleOutput(upstream);
   ASSERT_FALSE(module.run().path.points.empty());
 
-  // The first target is gone; the committed path is cleared and the upstream path is passed
-  // through immediately.
-  planner_data->dynamic_object =
-    std::make_shared<autoware_perception_msgs::msg::PredictedObjects>();
-  odometry->pose.pose.position.x = 14.0;
+  auto observations = makeStaticObstacle(20.0, 31);
+  observations->objects.push_back(makeStaticObstacle(34.0, 32)->objects.front());
+  planner_data->dynamic_object = observations;
+  odometry->pose.pose.position.x = 19.0;
+  odometry->pose.pose.position.y = -0.9;
   module.setPreviousModuleOutput(upstream);
-  const auto returning_output = module.run();
-  ASSERT_FALSE(returning_output.path.points.empty());
-  EXPECT_TRUE(
-    std::all_of(
-      returning_output.path.points.begin(), returning_output.path.points.end(),
-      [](const auto & point) { return std::abs(point.point.pose.position.y) < 1.0e-6; }));
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
 
-  // A second target appearing before the vehicle returns to the center line is still eligible for
-  // a fresh avoidance maneuver; clearing the first maneuver must not suppress target detection.
-  planner_data->dynamic_object = makeStaticObstacle(50.0, 32);
-  odometry->pose.pose.position.x = 18.0;
-  module.setPreviousModuleOutput(upstream);
-  const auto replanned_output = module.run();
-  ASSERT_FALSE(replanned_output.path.points.empty());
-
-  const auto lateral_offset_near = [](const BehaviorModuleOutput & output, const double x) {
-    const auto closest = std::min_element(
-      output.path.points.begin(), output.path.points.end(),
-      [x](const auto & left, const auto & right) {
-        return std::abs(left.point.pose.position.x - x) < std::abs(right.point.pose.position.x - x);
+  const auto nearest_at = [&](const double x) -> const auto & {
+    return *std::min_element(
+      output.path.points.begin(), output.path.points.end(), [x](const auto & a, const auto & b) {
+        return std::abs(a.point.pose.position.x - x) < std::abs(b.point.pose.position.x - x);
       });
-    return closest->point.pose.position.y;
   };
-
-  // The second target must produce a fresh shifted path rather than being ignored after the
-  // previous no-target pass-through.
-  EXPECT_LT(lateral_offset_near(replanned_output, 45.0), -0.1);
-  EXPECT_LT(std::abs(lateral_offset_near(replanned_output, 45.0)), 2.0);
+  EXPECT_LT(nearest_at(34.0).point.pose.position.y, -0.5);
+  EXPECT_GT(nearest_at(34.0).point.longitudinal_velocity_mps, 0.0);
+  EXPECT_NEAR(nearest_at(55.0).point.pose.position.y, 0.0, 1e-3);
   module.updateCurrentState();
   EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
+}
+
+TEST_F(SimpleAvoidanceSceneTest, NewObstacleDuringReturnBlendsToBorrowedOffset)
+{
+  rclcpp::Node node{"simple_avoidance_extend_return_test"};
+  auto parameters = makeParameters();
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+  planner_data->parameters.vehicle_info.max_steer_angle_rad = 1.0;
+  planner_data->dynamic_object = makeStaticObstacle(20.0, 31);
+  module.setData(planner_data);
+  const auto upstream = makeStraightOutput(101);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  odometry->pose.pose.position.x = 8.0;
+  const auto original = module.run();
+  ASSERT_FALSE(original.path.points.empty());
+  const auto nearest_at = [](const auto & path, const double x) -> const auto & {
+    return *std::min_element(
+      path.points.begin(), path.points.end(), [x](const auto & a, const auto & b) {
+        return std::abs(a.point.pose.position.x - x) < std::abs(b.point.pose.position.x - x);
+      });
+  };
+
+  // Use the saved return curvature at the measured pose instead of assuming
+  // the vehicle remains parallel to the reference during return.
+  odometry->pose.pose = nearest_at(original.path, 27.0).point.pose;
+  ASSERT_GT(odometry->pose.pose.position.y, -0.9);
+  ASSERT_LT(odometry->pose.pose.position.y, -0.5);
+
+  constexpr double blocker_x = 38.0;
+  EXPECT_NEAR(nearest_at(original.path, blocker_x).point.pose.position.y, 0.0, 1e-3);
+  auto observations = makeStaticObstacle(20.0, 31);
+  auto blocker = makeStaticObstacle(blocker_x, 32)->objects.front();
+  blocker.shape.dimensions.y -= 0.2;
+  observations->objects.push_back(std::move(blocker));
+  planner_data->dynamic_object = observations;
+  const auto measured = odometry->pose.pose;
+  const auto extended = module.run();
+  ASSERT_FALSE(extended.path.points.empty());
+  const auto & anchor = nearest_at(extended.path, measured.position.x).point.pose;
+  EXPECT_NEAR(anchor.position.y, measured.position.y, 1e-6);
+  EXPECT_NEAR(tf2::getYaw(anchor.orientation), tf2::getYaw(measured.orientation), 1e-6);
+  EXPECT_LT(nearest_at(extended.path, blocker_x).point.pose.position.y, -0.5);
+  EXPECT_GT(nearest_at(extended.path, blocker_x).point.longitudinal_velocity_mps, 0.30F);
+  EXPECT_NEAR(nearest_at(extended.path, 55.0).point.pose.position.y, 0.0, 1e-3);
+
+  odometry->pose.pose.position.y -= 0.15;
+  odometry->pose.pose.orientation = geometry_msgs::msg::Quaternion{};
+  odometry->pose.pose.orientation.w = 1.0;
+  const auto clear_tracking_offset = module.run();
+  ASSERT_FALSE(clear_tracking_offset.path.points.empty());
+  EXPECT_GT(
+    nearest_at(clear_tracking_offset.path, blocker_x).point.longitudinal_velocity_mps, 0.30F);
+
+  odometry->pose.pose = nearest_at(extended.path, blocker_x).point.pose;
+  module.updateData();
+  const auto continued = module.run();
+  ASSERT_FALSE(continued.path.points.empty());
+  EXPECT_NEAR(
+    nearest_at(continued.path, blocker_x).point.pose.position.y, odometry->pose.pose.position.y,
+    1e-6);
+  EXPECT_GT(nearest_at(continued.path, blocker_x).point.longitudinal_velocity_mps, 0.30F);
+
+  observations->objects.push_back(makeStaticObstacle(blocker_x, 33)->objects.front());
+  observations->objects.back().shape.dimensions.y = 20.0;
+  const auto blocked = module.run();
+  ASSERT_FALSE(blocked.path.points.empty());
+  EXPECT_DOUBLE_EQ(blocked.path.points.back().point.longitudinal_velocity_mps, 0.0);
+  observations->objects.pop_back();
+  const auto unblocked = module.run();
+  ASSERT_FALSE(unblocked.path.points.empty());
+  EXPECT_GT(nearest_at(unblocked.path, blocker_x).point.longitudinal_velocity_mps, 0.30F);
+
+  odometry->pose.pose.position.y += 0.15;
+  const auto slight_offset_output = module.run();
+  ASSERT_FALSE(slight_offset_output.path.points.empty());
+  EXPECT_GT(slight_offset_output.path.points.back().point.longitudinal_velocity_mps, 0.0);
 }
 
 TEST_F(SimpleAvoidanceSceneTest, AvoidanceStartCommitmentWindowPreventsLateStop)
@@ -882,13 +997,9 @@ TEST_F(SimpleAvoidanceSceneTest, InfeasibleNearestObstacleRemainsActiveTarget)
     [](const auto & point) { return std::abs(point.point.pose.position.y) > 0.01; });
   EXPECT_EQ(shifted, output.path.points.end())
     << "the farther feasible obstacle must not replace the nearest active target";
-  EXPECT_TRUE(
-    std::any_of(output.path.points.begin(), output.path.points.end(), [](const auto & point) {
-      return point.point.longitudinal_velocity_mps == 0.0;
-    }));
 }
 
-TEST_F(SimpleAvoidanceSceneTest, CandidateCrossingLaneBoundaryProducesSafeStop)
+TEST_F(SimpleAvoidanceSceneTest, CandidateCrossingLaneBoundaryPassesThroughWithoutShift)
 {
   rclcpp::Node node{"simple_avoidance_lane_boundary_test"};
   auto parameters = makeParameters();
@@ -918,10 +1029,10 @@ TEST_F(SimpleAvoidanceSceneTest, CandidateCrossingLaneBoundaryProducesSafeStop)
 
   ASSERT_FALSE(output.path.points.empty());
   EXPECT_TRUE(
-    std::any_of(
+    std::all_of(
       output.path.points.begin(), output.path.points.end(),
-      [](const auto & p) { return p.point.longitudinal_velocity_mps == 0.0; }))
-    << "a boundary-related infeasible candidate must insert a stop before the target";
+      [](const auto & p) { return std::abs(p.point.pose.position.y) < 0.01; }))
+    << "a boundary-related infeasible candidate must pass through without shifting outside lane";
 }
 
 TEST_F(SimpleAvoidanceSceneTest, CandidateWithIncompleteBoundaryPassesThrough)
@@ -994,7 +1105,7 @@ TEST_F(SimpleAvoidanceSceneTest, CandidateWithoutAnyBoundaryPassesThrough)
     << "missing boundary data must not trigger an active stop";
 }
 
-TEST_F(SimpleAvoidanceSceneTest, CommittedInvalidatedPathFallsBackWithoutStopping)
+TEST_F(SimpleAvoidanceSceneTest, CommittedInvalidatedPathRequestsStop)
 {
   rclcpp::Node node{"simple_avoidance_committed_lane_boundary_test"};
   auto parameters = makeParameters();
@@ -1027,24 +1138,540 @@ TEST_F(SimpleAvoidanceSceneTest, CommittedInvalidatedPathFallsBackWithoutStoppin
   module.setPreviousModuleOutput(wide_lane_output);
   ASSERT_FALSE(module.run().path.points.empty());
 
-  planner_data->dynamic_object =
-    std::make_shared<autoware_perception_msgs::msg::PredictedObjects>();
   auto narrow_lane_output = makeStraightOutput(61);
   addStraightLaneBounds(narrow_lane_output, 0.75);
   module.setPreviousModuleOutput(narrow_lane_output);
   const auto output = module.run();
 
   ASSERT_FALSE(output.path.points.empty());
+  EXPECT_DOUBLE_EQ(output.path.points.back().point.longitudinal_velocity_mps, 0.0);
   EXPECT_TRUE(
-    std::all_of(
+    std::any_of(
       output.path.points.begin(), output.path.points.end(),
-      [](const auto & p) { return p.point.longitudinal_velocity_mps > 0.0; }))
-    << "an already committed maneuver must not introduce a new stop";
+      [](const auto & p) { return std::abs(p.point.pose.position.y) > 0.1; }))
+    << "braking must keep the committed path instead of jumping onto the centreline";
+  module.updateCurrentState();
+  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
+}
+
+TEST_F(SimpleAvoidanceSceneTest, TargetLossInSourceLaneResetsToIdleWithoutDeadlock)
+{
+  // U1: Reproduces 14:23 deadlock — target disappears after commitment while ego is still in
+  // source lane (|actual_offset| <= lateral_execution_threshold). Must reset to IDLE and cruise.
+  rclcpp::Node node{"simple_avoidance_u1_target_loss_in_lane"};
+  auto parameters = makeParameters();
+  parameters->target_lost_time_threshold = 0.0;
+  parameters->lateral_execution_threshold = 0.2;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+  planner_data->dynamic_object = makeStaticObstacle(25.0, 71);
+  module.setData(planner_data);
+
+  const auto upstream = makeStraightOutput(61);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+  module.updateCurrentState();
+  ASSERT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
+
+  // Enter commitment window while still on centerline (y = 0.0)
+  odometry->pose.pose.position.x = 12.0;
+  odometry->pose.pose.position.y = 0.0;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Target vanishes completely
+  planner_data->dynamic_object =
+    std::make_shared<autoware_perception_msgs::msg::PredictedObjects>();
+  module.setPreviousModuleOutput(upstream);
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+  EXPECT_GT(output.path.points.back().point.longitudinal_velocity_mps, 0.0);
+  module.updateCurrentState();
+  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::SUCCESS);
+}
+
+TEST_F(SimpleAvoidanceSceneTest, CommittedLateralJumpAndTrackingErrorRealignWithoutStop)
+{
+  // U3 & U4: Reproduces 14:43 continuity jump & large lateral tracking error in COMMITTED.
+  // Must realign from measured ego offset and continue driving instead of deadlocking at 0 m/s.
+  rclcpp::Node node{"simple_avoidance_u3_u4_realign"};
+  auto parameters = makeParameters();
+  parameters->target_lost_time_threshold = 2.0;
+  parameters->lateral_execution_threshold = 0.2;
+  parameters->lateral_tracking_error_threshold = 0.4;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+  planner_data->dynamic_object = makeStaticObstacle(25.0, 72);
+  module.setData(planner_data);
+
+  auto upstream = makeStraightOutput(81);
+  addStraightLaneBounds(upstream, 3.0);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Commit and advance past shift_out end with a large measured lateral tracking discrepancy
+  odometry->pose.pose.position.x = 14.0;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  odometry->pose.pose.position.x = 22.0;
+  odometry->pose.pose.position.y = -1.6;
+  module.setPreviousModuleOutput(upstream);
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+  EXPECT_GT(output.path.points.back().point.longitudinal_velocity_mps, 0.0);
+}
+
+TEST_F(SimpleAvoidanceSceneTest, RelaxedYawToleranceAllowsCompletionExit)
+{
+  // U6: After passing target and returning near center with 10 deg yaw error, module exits.
+  rclcpp::Node node{"simple_avoidance_u6_relaxed_yaw"};
+  auto parameters = makeParameters();
+  parameters->lateral_execution_threshold = 0.2;
+  parameters->completion_stable_count = 1;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+  planner_data->dynamic_object = makeStaticObstacle(20.0, 73);
+  module.setData(planner_data);
+
+  auto upstream = makeStraightOutput(81);
+  addStraightLaneBounds(upstream, 3.0);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+  module.updateCurrentState();
+  ASSERT_EQ(module.getCurrentStatus(), ModuleStatus::RUNNING);
+
+  odometry->pose.pose.position.x = 10.0;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Move past obstacle and return end, near centerline with 10 degrees yaw error
+  odometry->pose.pose.position.x = 45.0;
+  odometry->pose.pose.position.y = 0.15;
+  tf2::Quaternion q;
+  q.setRPY(0.0, 0.0, 10.0 * M_PI / 180.0);
+  odometry->pose.pose.orientation = tf2::toMsg(q);
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+  module.updateCurrentState();
+  EXPECT_EQ(module.getCurrentStatus(), ModuleStatus::SUCCESS);
+}
+
+TEST_F(SimpleAvoidanceSceneTest, TargetLossWhileLaterallyOffsetHoldsGeometryUntilPassed)
+{
+  // v4 U2: When ego is already laterally offset in COMMITTED and the target disappears past
+  // target_lost_time_threshold, keep the last known target geometry until ego passes it instead
+  // of stopping or returning immediately into a missed static obstacle.
+  rclcpp::Node node{"simple_avoidance_v4_u2_offset_target_loss"};
+  auto parameters = makeParameters();
+  parameters->target_lost_time_threshold = 0.0;
+  parameters->lateral_execution_threshold = 0.2;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+  planner_data->dynamic_object = makeStaticObstacle(25.0, 81);
+  module.setData(planner_data);
+
+  auto upstream = makeStraightOutput(81);
+  addStraightLaneBounds(upstream, 3.0);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Enter COMMITTED and move laterally onto the avoidance offset before the target
+  odometry->pose.pose.position.x = 12.0;
+  odometry->pose.pose.position.y = 0.0;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  odometry->pose.pose.position.x = 19.0;
+  odometry->pose.pose.position.y = -1.4;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Target vanishes while ego is still before x = 25.0 m
+  planner_data->dynamic_object =
+    std::make_shared<autoware_perception_msgs::msg::PredictedObjects>();
+  module.setPreviousModuleOutput(upstream);
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+  EXPECT_GT(output.path.points.back().point.longitudinal_velocity_mps, 0.0);
+
+  const auto closest_at_target = std::min_element(
+    output.path.points.begin(), output.path.points.end(),
+    [](const auto & a, const auto & b) {
+      return std::abs(a.point.pose.position.x - 25.0) < std::abs(b.point.pose.position.x - 25.0);
+    });
+  ASSERT_NE(closest_at_target, output.path.points.end());
+  EXPECT_GT(std::abs(closest_at_target->point.pose.position.y), 0.5)
+    << "must keep avoidance offset past last known target position instead of returning early";
+}
+
+TEST_F(SimpleAvoidanceSceneTest, RealignWhileOffsetBeforeLongTruckHoldsOffsetAndHandlesShortBack)
+{
+  // v4 U3: Reproduces 14:43 — ego is already laterally offset right in front of a 10 m truck and
+  // triggers realignment (including ego_idx == 0). Must hold offset past the truck and return
+  // afterward rather than falling back to an immediate return into the truck.
+  rclcpp::Node node{"simple_avoidance_v4_u3_hold_and_return"};
+  auto parameters = makeParameters();
+  parameters->target_lost_time_threshold = 2.0;
+  parameters->lateral_execution_threshold = 0.2;
+  parameters->lateral_tracking_error_threshold = 0.4;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose.orientation.w = 1.0;
+  odometry->twist.twist.linear.x = 1.0;
+  auto planner_data = makeBoundaryTestPlannerData(odometry);
+
+  auto truck = makeStaticObstacle(30.0, 82);
+  truck->objects.front().shape.dimensions.x = 10.0;
+  truck->objects.front().shape.dimensions.y = 2.0;
+  truck->objects.front().kinematics.initial_pose_with_covariance.pose.position.y = 0.5;
+  planner_data->dynamic_object = truck;
+  module.setData(planner_data);
+
+  auto upstream = makeStraightOutput(81);
+  addStraightLaneBounds(upstream, 4.0);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Commit before truck
+  odometry->pose.pose.position.x = 12.0;
+  module.setPreviousModuleOutput(upstream);
+  ASSERT_FALSE(module.run().path.points.empty());
+
+  // Advance to 2 m before truck front edge (x = 23.0, truck spans [25, 35]) with large lateral
+  // offset (-2.2 m) and a cropped upstream path starting at ego (ego_idx == 0).
+  odometry->pose.pose.position.x = 23.0;
+  odometry->pose.pose.position.y = -2.2;
+  auto cropped = upstream;
+  cropped.path.points.erase(cropped.path.points.begin(), cropped.path.points.begin() + 23);
+  cropped.reference_path = cropped.path;
+  module.setPreviousModuleOutput(cropped);
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+  EXPECT_GT(output.path.points.back().point.longitudinal_velocity_mps, 0.0);
+
+  // Along the truck body [25, 35], path must stay laterally clear (< -1.5 m)
+  for (const auto & pt : output.path.points) {
+    if (pt.point.pose.position.x >= 25.0 && pt.point.pose.position.x <= 35.0) {
+      EXPECT_LT(pt.point.pose.position.y, -1.5)
+        << "path returned into truck body at x=" << pt.point.pose.position.x;
+    }
+  }
+}
+
+TEST_F(SimpleAvoidanceSceneTest, AdjacentLaneRearAndOffPathStaticObjectsDoNotBlockBorrowing)
+{
+  // v4 U5: Reproduces 14:41 false stops — a static object behind ego or off the swept path in the
+  // adjacent lane must not block borrowing, whereas a moving vehicle ahead still triggers stop.
+  rclcpp::Node node{"simple_avoidance_v4_u5_adjacent_filter"};
+  auto parameters = makeParameters();
+  parameters->min_shifting_distance = 5.0;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  const auto route = loadLaneChangeRoute();
+  auto planner_data = std::make_shared<PlannerData>();
+  planner_data->route_handler = makeRouteHandler(route);
+  planner_data->prev_route_id = route.uuid;
+  planner_data->parameters.vehicle_info = autoware::vehicle_info_utils::createVehicleInfo(
+    0.3, 0.2, 2.5, 1.4, 0.5, 0.5, 0.2, 0.2, 1.5, 0.5);
+  planner_data->parameters.vehicle_width = planner_data->parameters.vehicle_info.vehicle_width_m;
+  planner_data->parameters.base_link2front =
+    planner_data->parameters.vehicle_info.max_longitudinal_offset_m;
+  planner_data->parameters.base_link2rear =
+    -planner_data->parameters.vehicle_info.min_longitudinal_offset_m;
+  planner_data->parameters.wheel_base = planner_data->parameters.vehicle_info.wheel_base_m;
+  planner_data->parameters.front_overhang = planner_data->parameters.vehicle_info.front_overhang_m;
+  planner_data->parameters.rear_overhang = planner_data->parameters.vehicle_info.rear_overhang_m;
+  planner_data->parameters.backward_path_length = 10.0;
+  planner_data->parameters.forward_path_length = 100.0;
+  planner_data->parameters.input_path_interval = 1.0;
+  planner_data->parameters.ego_nearest_dist_threshold = 3.0;
+  planner_data->parameters.ego_nearest_yaw_threshold = 1.57;
+
+  const auto start_pose = autoware::test_utils::createPose(-50.0, 1.75, 0.0, 0.0, 0.0, 0.0);
+  lanelet::ConstLanelet source_lane;
+  ASSERT_TRUE(planner_data->route_handler->getClosestLaneletWithinRoute(start_pose, &source_lane));
+  const auto source_lanes = planner_data->route_handler->getLaneletSequence(
+    source_lane, start_pose, planner_data->parameters.backward_path_length,
+    planner_data->parameters.forward_path_length);
+  const auto right_lane = planner_data->route_handler->getRightLanelet(source_lane, false, false);
+  ASSERT_TRUE(right_lane.has_value());
+
+  BehaviorModuleOutput upstream;
+  upstream.path = planner_data->route_handler->getCenterLinePath(
+    source_lanes, 0.0, std::numeric_limits<double>::max());
+  ASSERT_GT(upstream.path.points.size(), 35U);
+  upstream.path.points.resize(35);
+  for (auto & point : upstream.path.points) {
+    point.point.longitudinal_velocity_mps = 1.0;
+  }
+  upstream.reference_path = upstream.path;
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose = upstream.path.points.at(5).point.pose;
+  odometry->twist.twist.linear.x = 1.0;
+  planner_data->self_odometry = odometry;
+
+  const auto adjacent_lanes = planner_data->route_handler->getLaneletSequence(
+    *right_lane, start_pose, planner_data->parameters.backward_path_length,
+    planner_data->parameters.forward_path_length);
+  const auto adjacent_path = planner_data->route_handler->getCenterLinePath(
+    adjacent_lanes, 0.0, std::numeric_limits<double>::max());
+  ASSERT_GT(adjacent_path.points.size(), 15U);
+
+  // Place a static object in the adjacent lane behind ego (reproducing 14:41:07 3e3c at lon=-4 m)
+  auto objs = makeObstacleAt(upstream.path.points.at(25), 83);
+  auto rear_static = makeObstacleAt(adjacent_path.points.at(1), 84, 0.0);
+  objs->objects.push_back(rear_static->objects.front());
+  planner_data->dynamic_object = objs;
+
+  module.setData(planner_data);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
   EXPECT_TRUE(
-    std::all_of(
-      output.path.points.begin(), output.path.points.end(),
-      [](const auto & p) { return std::abs(p.point.pose.position.y) < 1.0e-6; }))
-    << "the invalidated shifted path must not be reused";
+    std::all_of(output.path.points.begin(), output.path.points.end(), [](const auto & p) {
+      return p.point.longitudinal_velocity_mps > 0.0;
+    }))
+    << "rear static object in adjacent lane must not block borrowing";
+}
+
+TEST_F(SimpleAvoidanceSceneTest, TwoStaticObstaclesMediumSpacingExtendsReturnPastSecond)
+{
+  // Reproduces gap_15: obs2 lies beyond end_s + return_distance_after_object, but within the
+  // post-return re-avoidance margin. Both validateCandidateObjectSafety() and tryExtendReturn()
+  // share the same horizon so the module extends the return past obs2 in one continuous borrow.
+  rclcpp::Node node{"simple_avoidance_two_static_gap15"};
+  auto parameters = makeParameters();
+  parameters->min_shifting_distance = 2.0;
+  parameters->shifting_lateral_jerk = 1.5;
+  parameters->return_distance_after_object = 1.4;
+  parameters->max_return_extension_distance = 20.0;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  const auto route = loadLaneChangeRoute();
+  auto planner_data = std::make_shared<PlannerData>();
+  planner_data->route_handler = makeRouteHandler(route);
+  planner_data->prev_route_id = route.uuid;
+  planner_data->parameters.vehicle_info = autoware::vehicle_info_utils::createVehicleInfo(
+    0.2165, 0.125, 1.008, 0.835, 0.546, 0.676, 0.235, 0.235, 2.4, 1.0);
+  planner_data->parameters.vehicle_width = planner_data->parameters.vehicle_info.vehicle_width_m;
+  planner_data->parameters.base_link2front =
+    planner_data->parameters.vehicle_info.max_longitudinal_offset_m;
+  planner_data->parameters.base_link2rear =
+    -planner_data->parameters.vehicle_info.min_longitudinal_offset_m;
+  planner_data->parameters.wheel_base = planner_data->parameters.vehicle_info.wheel_base_m;
+  planner_data->parameters.front_overhang = planner_data->parameters.vehicle_info.front_overhang_m;
+  planner_data->parameters.rear_overhang = planner_data->parameters.vehicle_info.rear_overhang_m;
+  planner_data->parameters.backward_path_length = 10.0;
+  planner_data->parameters.forward_path_length = 100.0;
+  planner_data->parameters.input_path_interval = 1.0;
+  planner_data->parameters.ego_nearest_dist_threshold = 3.0;
+  planner_data->parameters.ego_nearest_yaw_threshold = 1.57;
+
+  const auto start_pose = autoware::test_utils::createPose(-50.0, 1.75, 0.0, 0.0, 0.0, 0.0);
+  lanelet::ConstLanelet source_lane;
+  ASSERT_TRUE(planner_data->route_handler->getClosestLaneletWithinRoute(start_pose, &source_lane));
+  const auto source_lanes = planner_data->route_handler->getLaneletSequence(
+    source_lane, start_pose, planner_data->parameters.backward_path_length,
+    planner_data->parameters.forward_path_length);
+
+  BehaviorModuleOutput upstream;
+  upstream.path = planner_data->route_handler->getCenterLinePath(
+    source_lanes, 0.0, std::numeric_limits<double>::max());
+  ASSERT_GT(upstream.path.points.size(), 65U);
+  upstream.path.points.resize(65);
+  for (auto & point : upstream.path.points) {
+    point.point.longitudinal_velocity_mps = 2.0;
+  }
+  upstream.reference_path = upstream.path;
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose = upstream.path.points.at(5).point.pose;
+  odometry->twist.twist.linear.x = 2.0;
+  planner_data->self_odometry = odometry;
+
+  const double source_y = upstream.path.points.at(25).point.pose.position.y;
+  const double obs1_x = upstream.path.points.at(25).point.pose.position.x;
+  const double obs2_x = upstream.path.points.at(40).point.pose.position.x;
+  auto objs = makeObstacleAt(upstream.path.points.at(25), 91);
+  auto obs2 = makeObstacleAt(upstream.path.points.at(40), 92);
+  objs->objects.push_back(obs2->objects.front());
+  planner_data->dynamic_object = objs;
+
+  module.setData(planner_data);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+
+  double max_offset_at_obs1 = 0.0;
+  double max_offset_at_obs2 = 0.0;
+  for (const auto & pt : output.path.points) {
+    const double dy = std::abs(pt.point.pose.position.y - source_y);
+    if (std::abs(pt.point.pose.position.x - obs1_x) <= 1.0) {
+      max_offset_at_obs1 = std::max(max_offset_at_obs1, dy);
+    }
+    if (std::abs(pt.point.pose.position.x - obs2_x) <= 1.0) {
+      max_offset_at_obs2 = std::max(max_offset_at_obs2, dy);
+    }
+  }
+  EXPECT_GT(max_offset_at_obs1, 1.0) << "must shift around first obstacle";
+  EXPECT_GT(max_offset_at_obs2, 1.0) << "must extend return past second obstacle at 15m spacing";
+}
+
+TEST_F(SimpleAvoidanceSceneTest, TwoStaticObstaclesFarSpacingDoesNotRejectFirstCandidate)
+{
+  // Reproduces gap_20+: obs2 lies beyond end_s + post_return_margin so the first avoidance
+  // candidate must not be falsely rejected by the unmodified straight tail hitting obs2.
+  rclcpp::Node node{"simple_avoidance_two_static_gap20"};
+  auto parameters = makeParameters();
+  parameters->min_shifting_distance = 2.0;
+  parameters->shifting_lateral_jerk = 1.5;
+  parameters->return_distance_after_object = 1.4;
+  parameters->max_return_extension_distance = 20.0;
+  auto trailer_store = std::make_shared<TrailerConfigurationStore>();
+  const std::unordered_map<std::string, std::shared_ptr<RTCInterface>> rtc_interfaces;
+  std::unordered_map<std::string, std::shared_ptr<ObjectsOfInterestMarkerInterface>>
+    marker_interfaces;
+  SimpleAvoidanceModule module{
+    "simple_avoidance", node,   parameters, trailer_store, rtc_interfaces,
+    marker_interfaces,  nullptr};
+
+  const auto route = loadLaneChangeRoute();
+  auto planner_data = std::make_shared<PlannerData>();
+  planner_data->route_handler = makeRouteHandler(route);
+  planner_data->prev_route_id = route.uuid;
+  planner_data->parameters.vehicle_info = autoware::vehicle_info_utils::createVehicleInfo(
+    0.2165, 0.125, 1.008, 0.835, 0.546, 0.676, 0.235, 0.235, 2.4, 1.0);
+  planner_data->parameters.vehicle_width = planner_data->parameters.vehicle_info.vehicle_width_m;
+  planner_data->parameters.base_link2front =
+    planner_data->parameters.vehicle_info.max_longitudinal_offset_m;
+  planner_data->parameters.base_link2rear =
+    -planner_data->parameters.vehicle_info.min_longitudinal_offset_m;
+  planner_data->parameters.wheel_base = planner_data->parameters.vehicle_info.wheel_base_m;
+  planner_data->parameters.front_overhang = planner_data->parameters.vehicle_info.front_overhang_m;
+  planner_data->parameters.rear_overhang = planner_data->parameters.vehicle_info.rear_overhang_m;
+  planner_data->parameters.backward_path_length = 10.0;
+  planner_data->parameters.forward_path_length = 100.0;
+  planner_data->parameters.input_path_interval = 1.0;
+  planner_data->parameters.ego_nearest_dist_threshold = 3.0;
+  planner_data->parameters.ego_nearest_yaw_threshold = 1.57;
+
+  const auto start_pose = autoware::test_utils::createPose(-50.0, 1.75, 0.0, 0.0, 0.0, 0.0);
+  lanelet::ConstLanelet source_lane;
+  ASSERT_TRUE(planner_data->route_handler->getClosestLaneletWithinRoute(start_pose, &source_lane));
+  const auto source_lanes = planner_data->route_handler->getLaneletSequence(
+    source_lane, start_pose, planner_data->parameters.backward_path_length,
+    planner_data->parameters.forward_path_length);
+
+  BehaviorModuleOutput upstream;
+  upstream.path = planner_data->route_handler->getCenterLinePath(
+    source_lanes, 0.0, std::numeric_limits<double>::max());
+  ASSERT_GT(upstream.path.points.size(), 70U);
+  upstream.path.points.resize(70);
+  for (auto & point : upstream.path.points) {
+    point.point.longitudinal_velocity_mps = 2.0;
+  }
+  upstream.reference_path = upstream.path;
+
+  auto odometry = std::make_shared<nav_msgs::msg::Odometry>();
+  odometry->pose.pose = upstream.path.points.at(5).point.pose;
+  odometry->twist.twist.linear.x = 2.0;
+  planner_data->self_odometry = odometry;
+
+  const double source_y = upstream.path.points.at(25).point.pose.position.y;
+  const double obs1_x = upstream.path.points.at(25).point.pose.position.x;
+  const double mid_x = upstream.path.points.at(40).point.pose.position.x;
+  auto objs = makeObstacleAt(upstream.path.points.at(25), 93);
+  auto obs2 = makeObstacleAt(upstream.path.points.at(47), 94);
+  objs->objects.push_back(obs2->objects.front());
+  planner_data->dynamic_object = objs;
+
+  module.setData(planner_data);
+  module.setPreviousModuleOutput(upstream);
+  module.onEntry();
+  const auto output = module.run();
+  ASSERT_FALSE(output.path.points.empty());
+
+  double max_offset_at_obs1 = 0.0;
+  double offset_after_return = 999.0;
+  for (const auto & pt : output.path.points) {
+    const double dy = std::abs(pt.point.pose.position.y - source_y);
+    if (std::abs(pt.point.pose.position.x - obs1_x) <= 1.0) {
+      max_offset_at_obs1 = std::max(max_offset_at_obs1, dy);
+    }
+    if (std::abs(pt.point.pose.position.x - mid_x) <= 1.0) {
+      offset_after_return = std::min(offset_after_return, dy);
+    }
+  }
+  EXPECT_GT(max_offset_at_obs1, 1.0) << "first avoidance candidate must not be rejected by far obs2";
+  EXPECT_LT(offset_after_return, 0.2) << "first avoidance should return to source lane before far obs2";
 }
 
 }  // namespace autoware::behavior_path_planner

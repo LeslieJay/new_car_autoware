@@ -46,6 +46,7 @@
     <arg name="behavior_path_config_path" value="$(find-pkg-share autoware_launch)/config/planning/scenario_planning/lane_driving/behavior_planning/behavior_path_planner"/>
     <arg name="behavior_path_planner_common_param_path" value="$(var behavior_path_config_path)/behavior_path_planner.param.yaml"/>
     <arg name="behavior_path_planner_scene_module_manager_param_path" value="$(var behavior_path_config_path)/scene_module_manager.param.yaml"/>
+    <arg name="behavior_path_planner_scene_profile_param_path" value="$(eval &quot;'$(var behavior_path_config_path)/autoware_behavior_path_simple_avoidance_module/acceptance.param.yaml' if '$(var module_preset)' == 'simple_avoidance_acceptance' else ('$(var behavior_path_config_path)/autoware_behavior_path_simple_avoidance_module/same_direction_acceptance.param.yaml' if '$(var module_preset)' == 'simple_avoidance_same_direction_acceptance' else '$(var behavior_path_config_path)/scene_module_manager.param.yaml')&quot;)"/>
     <arg name="behavior_path_planner_side_shift_module_param_path" value="$(var behavior_path_config_path)/side_shift/side_shift.param.yaml"/>
     <arg
       name="behavior_path_planner_static_obstacle_avoidance_module_param_path"

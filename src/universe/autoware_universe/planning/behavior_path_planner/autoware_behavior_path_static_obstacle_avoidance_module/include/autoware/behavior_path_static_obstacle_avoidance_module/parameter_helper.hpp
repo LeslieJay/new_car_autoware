@@ -32,6 +32,22 @@ using autoware_utils::get_or_declare_parameter;
 AvoidanceParameters getParameter(rclcpp::Node * node)
 {
   AvoidanceParameters p{};
+  {
+    auto & r = p.executing_path_recovery;
+    const std::string ns = "avoidance.executing_path_recovery.";
+    const auto declare = [node, &ns](const std::string & name, auto value) {
+      if (!node->has_parameter(ns + name)) node->declare_parameter(ns + name, value);
+      return node->get_parameter(ns + name);
+    };
+    r.enable = declare("enable", r.enable).as_bool();
+    r.max_return_extension_distance =
+      declare("max_return_extension_distance", r.max_return_extension_distance).as_double();
+    r.return_extension_step = declare("return_extension_step", r.return_extension_step).as_double();
+    r.lateral_search_step = declare("lateral_search_step", r.lateral_search_step).as_double();
+    r.max_planning_time_ms = declare("max_planning_time_ms", r.max_planning_time_ms).as_double();
+    r.data_timeout = declare("data_timeout", r.data_timeout).as_double();
+    r.validate();
+  }
   // general params
   {
     const std::string ns = "avoidance.";

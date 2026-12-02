@@ -18,6 +18,7 @@
 #include "autoware/behavior_path_planner_common/data_manager.hpp"
 #include "autoware/behavior_path_planner_common/utils/path_safety_checker/path_safety_checker_parameters.hpp"
 #include "autoware/behavior_path_planner_common/utils/path_shifter/path_shifter.hpp"
+#include "autoware/behavior_path_static_obstacle_avoidance_module/executing_path_recovery.hpp"
 #include "autoware/behavior_path_static_obstacle_avoidance_module/type_alias.hpp"
 
 #include <rclcpp/time.hpp>
@@ -96,6 +97,7 @@ struct ObjectParameter
 
 struct AvoidanceParameters
 {
+  static_recovery::Parameters executing_path_recovery;
   // path resample interval for avoidance planning path.
   double resample_interval_for_planning = 0.3;
 

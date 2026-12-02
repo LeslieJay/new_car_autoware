@@ -1,4 +1,5 @@
 <launch>
+  <arg name="behavior_path_planner_scene_profile_param_path" default="$(var behavior_path_planner_scene_module_manager_param_path)"/>
   <arg name="input_route_topic_name" default="/planning/mission_planning/route"/>
   <arg name="input_traffic_light_topic_name" default="/perception/traffic_light_recognition/traffic_signals"/>
   <arg name="input_virtual_traffic_light_topic_name" default="/awapi/tmp/virtual_traffic_light_states"/>
@@ -248,6 +249,7 @@
         <param from="$(var behavior_path_planner_sampling_planner_module_param_path)"/>
         <param from="$(var behavior_path_planner_drivable_area_expansion_param_path)"/>
         <param from="$(var behavior_path_planner_scene_module_manager_param_path)"/>
+        <param from="$(var behavior_path_planner_scene_profile_param_path)"/>
         <param from="$(var behavior_path_planner_common_param_path)"/>
         <!-- composable node config -->
         <extra_arg name="use_intra_process_comms" value="false"/>

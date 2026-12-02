@@ -1,0 +1,45 @@
+map_dir: /home/nvidia/autoware_map/hy_1031
+map_file: hy_1031_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '907', start_s: 55.0, goal_s: 160.0}
+speed: 2.0
+repeats: 1
+groups: [D]
+startup_timeout: 180
+release_after: 15.0
+cases:
+  - {name: empty, kind: empty}
+  - name: target_vanish_after_commit
+    distance: 37.0
+    lateral: -0.4
+    width: 2.0
+    event: remove_running
+    event_after_running: 2.0
+  - name: borrow_fast_2mps
+    distance: 40.0
+    lateral: -0.4
+    width: 2.8
+    speed: 2.0
+    require_borrow: true
+  - name: borrow_midway_opposing_resume
+    distance: 40.0
+    lateral: -0.4
+    width: 2.8
+    length: 10.0
+    speed: 2.0
+    secondary: {distance: 72.0, lateral: 4.5, speed: 1.0, reverse: true}
+    require_borrow: true
+  - name: borrow_rear_static_no_false_stop
+    distance: 40.0
+    lateral: -0.4
+    width: 2.8
+    speed: 2.0
+    secondary: {distance: 15.0, lateral: 4.5, speed: 0.0}
+    require_borrow: true
+  - name: opposite_occupied_safety
+    distance: 37.0
+    lateral: -0.4
+    width: 2.8
+    expect_stop: true
+    secondary: {distance: 39.0, lateral: 4.5}

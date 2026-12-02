@@ -60,6 +60,19 @@ void StaticObstacleAvoidanceModuleManager::updateModuleParams(
   using autoware_utils::update_param;
 
   auto p = parameters_;
+  {
+    auto r = p->executing_path_recovery;
+    const std::string ns = "avoidance.executing_path_recovery.";
+    update_param<bool>(parameters, ns + "enable", r.enable);
+    update_param<double>(
+      parameters, ns + "max_return_extension_distance", r.max_return_extension_distance);
+    update_param<double>(parameters, ns + "return_extension_step", r.return_extension_step);
+    update_param<double>(parameters, ns + "lateral_search_step", r.lateral_search_step);
+    update_param<double>(parameters, ns + "max_planning_time_ms", r.max_planning_time_ms);
+    update_param<double>(parameters, ns + "data_timeout", r.data_timeout);
+    r.validate();
+    p->executing_path_recovery = r;
+  }
 
   const auto update_object_param = [&p, &parameters](
                                      const auto & semantic, const std::string & ns) {

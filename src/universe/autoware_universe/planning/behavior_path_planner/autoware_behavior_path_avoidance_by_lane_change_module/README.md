@@ -192,7 +192,7 @@ without waiting for the static-avoidance module's `avoid_required` flag. Borrowi
 approval identity are associated spatially across short tracker ID changes.
 
 Return-point extension requires confirmed stationary objects, excluding pedestrians, bicycles
-and motorcycles. Campus history uses `min(static_speed_threshold, 0.1)` m/s and the existing
+and motorcycles. Campus history uses `static_speed_threshold` (0.4 m/s by default) and the existing
 `static_observation_time` (0.5 s in the campus launch profile). The current translation plus
 rotation motion bound must also satisfy that speed cap. Sustained position changes restart
 confirmation. Static confirmation additionally requires anchor-to-current displacement within

@@ -102,7 +102,8 @@ void PlannerManager::configureModuleSlot(
 // This is a temporary process until motion planning can take the terminal pose into account
 bool keep_input_points(const std::vector<std::shared_ptr<SceneModuleStatus>> & statuses)
 {
-  const std::vector<std::string> target_modules = {"goal_planner", "avoidance"};
+  // Simple avoidance can splice a delayed return at the measured pose.
+  const std::vector<std::string> target_modules = {"goal_planner", "avoidance", "simple_avoidance"};
 
   const auto target_status = ModuleStatus::RUNNING;
 
