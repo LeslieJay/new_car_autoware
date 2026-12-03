@@ -15,6 +15,8 @@
       shifting_lateral_jerk: 0.5
       min_shifting_speed: 1.0
       return_distance_after_object: 5.0
+      # [m] 回正终点后的最小碰撞检查距离，-1.0 沿用 return_distance_after_object。
+      post_return_check_min_distance: -1.0
       enable_opposite_lane_borrowing: true
       return_extension_step: 1.0
       max_return_extension_distance: 20.0

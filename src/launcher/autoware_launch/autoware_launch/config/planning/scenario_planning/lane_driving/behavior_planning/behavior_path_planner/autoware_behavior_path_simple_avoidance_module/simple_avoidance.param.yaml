@@ -38,11 +38,11 @@
       # [m] 自车外轮廓与障碍物近侧边缘之间要求保留的横向安全余量。
       # 该值用于目标横向重叠判定和侧移量计算。调大更保守，但会增大所需侧移量，
       # 过大容易触发 NO_ROOM；调小可减少侧移，但会压缩横向实际安全间距。
-      lateral_margin: 0.1
+      lateral_margin: 1.0
 
       # [m] 侧移完成点与障碍物前缘之间要求保留的纵向安全余量。
       # 该值独立于 lateral_margin，仅影响侧移起点的提前量、可行性检查和保守停车距离。
-      longitudinal_margin_before_object_front: 0.1
+      longitudinal_margin_before_object_front: 2.0
 
       # [m] 允许生成的最大横向侧移量（取绝对值）。
       # 当满足安全余量所需的侧移量超过此值时，模块判定 NO_ROOM，不生成避障路径。
@@ -53,13 +53,13 @@
       # 实际起点还会满足 longitudinal_margin_before_object_front +
       # max(jerk_distance, min_shifting_distance)，
       # 因此侧移空间不足时会自动提前，而不会晚于该距离开始横移。
-      avoidance_start_distance_before_object_front: 2.0
+      avoidance_start_distance_before_object_front: 10.0
 
       # [m] 完成一次侧移所使用的最小纵向距离。
       # 实际侧移距离为 max(横向 jerk 计算距离, min_shifting_distance)。增大后路径
       # 更平缓但需要更早发现障碍物；减小会使横向变化更集中，并可能因路径点不足
       # 导致 PathShifter 无法生成有效侧移段。
-      min_shifting_distance: 2.0
+      min_shifting_distance: 5.0
 
       # [m/s^3] 计算侧移所需纵向距离时使用的横向 jerk 限制。
       # 值越小，允许的横向变化越平缓，计算出的 jerk_distance 通常越长；值越大，
@@ -72,13 +72,16 @@
       min_shifting_speed: 0.1
 
       # [m] 自车越过障碍物后，继续保持侧移并延后开始回正的距离。
-      # 回正起点位于“目标中心纵向位置 + 目标半长 + 此距离”。调大可确保车尾充分
+      # 回正起点位于“目标后沿 + base_link 到车尾距离 + 此距离”。调大可确保车尾充分
       # 越过障碍物后再回正，但会更久占用侧向空间；调小可能导致回正过早。
-      return_distance_after_object: 1.4
+      return_distance_after_object: 4.0
+      # [m] 从回正终点向前的最小碰撞检查距离。回正段较长时会自动扩大。
+      # -1.0 沿用 return_distance_after_object。
+      post_return_check_min_distance: 10.0
       enable_opposite_lane_borrowing: true
       return_extension_step: 1.0
-      max_return_extension_distance: 20.0
-      planning_time_budget_ms: 50.0
+      max_return_extension_distance: 100.0
+      planning_time_budget_ms: 500.0
 
       # [s] 已锁定目标暂时未被感知到时，在尚未 committed 前继续保持该目标的最长时间。
       # committed/returning 状态下，目标丢失不会单独释放绕障状态；直到横移、越过目标

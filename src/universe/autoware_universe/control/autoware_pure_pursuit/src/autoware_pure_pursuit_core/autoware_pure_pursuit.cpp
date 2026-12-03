@@ -31,6 +31,9 @@
 
 #include "autoware/pure_pursuit/util/planning_utils.hpp"
 
+#include <tf2/utils.h>
+
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -100,8 +103,29 @@ std::pair<bool, geometry_msgs::msg::Point> PurePursuit::lerpNextTarget(int32_t n
 {
   constexpr double ERROR2 = 1e-5;  // 0.00001
   const geometry_msgs::msg::Point & vec_end = curr_wps_ptr_->at(next_wp_idx).position;
-  const geometry_msgs::msg::Point & vec_start = curr_wps_ptr_->at(next_wp_idx - 1).position;
+  geometry_msgs::msg::Point vec_start = curr_wps_ptr_->at(next_wp_idx - 1).position;
   const geometry_msgs::msg::Pose & curr_pose = *curr_pose_ptr_;
+
+  // When extrapolating past the terminal waypoint in forward motion, align the extrapolation ray
+  // with the terminal pose orientation rather than the noisy last chord (vec_end - vec_start).
+  if (
+    next_wp_idx == static_cast<int32_t>(curr_wps_ptr_->size()) - 1 &&
+    planning_utils::calcDistSquared2D(vec_end, curr_pose.position) <=
+      lookahead_distance_ * lookahead_distance_) {
+    const auto & q = curr_wps_ptr_->at(next_wp_idx).orientation;
+    const double q_norm = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (q_norm > 0.5 && planning_utils::getLaneDirection(*curr_wps_ptr_, 0.05) == 0) {
+      const double goal_yaw = tf2::getYaw(q);
+      const double gx = std::cos(goal_yaw);
+      const double gy = std::sin(goal_yaw);
+      const double seg_dot = (vec_end.x - vec_start.x) * gx + (vec_end.y - vec_start.y) * gy;
+      if (seg_dot > 0.0) {
+        vec_start.x = vec_end.x - gx;
+        vec_start.y = vec_end.y - gy;
+        vec_start.z = vec_end.z;
+      }
+    }
+  }
 
   Eigen::Vector3d vec_a(
     (vec_end.x - vec_start.x), (vec_end.y - vec_start.y), (vec_end.z - vec_start.z));

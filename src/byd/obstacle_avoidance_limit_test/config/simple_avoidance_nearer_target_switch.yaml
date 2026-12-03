@@ -1,0 +1,22 @@
+map_dir: /home/nvidia/autoware_map/hy_1031
+map_file: hy_1031_lanelet2_map_with_latlon.osm
+vehicle_model: byd_vehicle
+sensor_model: byd_sensor_kit
+route: {lane: '907', start_s: 55.0, goal_s: 160.0}
+speed: 2.0
+repeats: 1
+groups: [D]
+startup_timeout: 180
+release_after: 15.0
+cases:
+  - {name: empty, kind: empty}
+  - name: nearer_wider_front_after_rear_lock
+    distance: 42.0
+    lateral: -0.4
+    width: 1.0
+    length: 0.8
+    speed: 2.0
+    event: add_running
+    inject_station: 60.0
+    secondary: {distance: 40.0, lateral: -0.1, width: 2.8, length: 0.8}
+    require_borrow: true

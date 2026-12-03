@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 
 namespace autoware::behavior_path_planner
 {
@@ -44,6 +45,17 @@ void SimpleAvoidanceModuleManager::init(rclcpp::Node * node)
   p.min_shifting_speed = node->declare_parameter<double>(ns + "min_shifting_speed", 1.0);
   p.return_distance_after_object =
     node->declare_parameter<double>(ns + "return_distance_after_object", 3.0);
+  rcl_interfaces::msg::ParameterDescriptor post_return_check_descriptor;
+  post_return_check_descriptor.description =
+    "Minimum collision-check distance after the return endpoint in meters. "
+    "A negative value uses return_distance_after_object.";
+  rcl_interfaces::msg::FloatingPointRange range;
+  range.from_value = -1.0;
+  range.to_value = std::numeric_limits<double>::max();
+  post_return_check_descriptor.floating_point_range.push_back(range);
+  p.post_return_check_min_distance = node->declare_parameter<double>(
+    ns + "post_return_check_min_distance", p.post_return_check_min_distance,
+    post_return_check_descriptor);
   p.enable_opposite_lane_borrowing =
     node->declare_parameter<bool>(ns + "enable_opposite_lane_borrowing", true);
   p.return_extension_step = node->declare_parameter<double>(ns + "return_extension_step", 1.0);
@@ -179,6 +191,8 @@ void SimpleAvoidanceModuleManager::updateModuleParams(
   update_param(parameters, ns + "shifting_lateral_jerk", p->shifting_lateral_jerk);
   update_param(parameters, ns + "min_shifting_speed", p->min_shifting_speed);
   update_param(parameters, ns + "return_distance_after_object", p->return_distance_after_object);
+  update_param(
+    parameters, ns + "post_return_check_min_distance", p->post_return_check_min_distance);
   update_param(parameters, ns + "target_lost_time_threshold", p->target_lost_time_threshold);
   update_param(
     parameters, ns + "target_hold_lateral_hysteresis", p->target_hold_lateral_hysteresis);

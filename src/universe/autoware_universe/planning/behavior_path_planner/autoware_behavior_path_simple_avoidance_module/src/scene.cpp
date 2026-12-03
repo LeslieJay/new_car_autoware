@@ -37,6 +37,7 @@
 #include <boost/geometry/algorithms/disjoint.hpp>
 #include <boost/geometry/algorithms/distance.hpp>
 #include <boost/geometry/algorithms/envelope.hpp>
+#include <boost/geometry/algorithms/intersection.hpp>
 #include <boost/geometry/algorithms/intersects.hpp>
 #include <boost/geometry/algorithms/is_valid.hpp>
 #include <boost/geometry/index/rtree.hpp>
@@ -51,6 +52,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace autoware::behavior_path_planner
@@ -516,6 +518,40 @@ bool isObjectOverlappingLanelets(
     return utils::path_safety_checker::isPolygonOverlapLanelet(
       object, lanelet.polygon2d().basicPolygon());
   });
+}
+
+std::vector<autoware_utils::Point2d> collectClippedVerticesInLanelets(
+  const autoware_utils::Polygon2d & raw_footprint, const lanelet::ConstLanelets & lanelets)
+{
+  std::vector<autoware_utils::Point2d> result;
+  if (lanelets.empty()) {
+    return result;
+  }
+
+  autoware_utils::Polygon2d footprint = raw_footprint;
+  boost::geometry::correct(footprint);
+  if (!boost::geometry::is_valid(footprint)) {
+    return result;
+  }
+
+  for (const auto & ll : lanelets) {
+    autoware_utils::Polygon2d lane_poly;
+    for (const auto & p : ll.polygon2d().basicPolygon()) {
+      lane_poly.outer().emplace_back(p.x(), p.y());
+    }
+    boost::geometry::correct(lane_poly);
+    if (!boost::geometry::is_valid(lane_poly)) {
+      continue;
+    }
+    std::vector<autoware_utils::Polygon2d> clipped;
+    boost::geometry::intersection(footprint, lane_poly, clipped);
+    for (const auto & poly : clipped) {
+      for (const auto & v : poly.outer()) {
+        result.push_back(v);
+      }
+    }
+  }
+  return result;
 }
 
 void logNoTargetDiagnosisDetails(
@@ -1018,14 +1054,26 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::detectTarget(
       continue;
     }
 
-    const auto nearest_seg_idx =
-      autoware::motion_utils::findNearestSegmentIndex(reference_path_.points, pose.position);
     double min_lon = std::numeric_limits<double>::infinity();
     double max_lon = -min_lon;
     double min_lat = min_lon;
     double max_lat = max_lon;
     const auto footprint = autoware_utils::to_polygon2d(object);
-    for (const auto & vertex : footprint.outer()) {
+    const auto clipped_vertices = collectClippedVerticesInLanelets(footprint, current_lanelets_);
+    auto ref_point = pose.position;
+    if (!clipped_vertices.empty()) {
+      double sx = 0.0;
+      double sy = 0.0;
+      for (const auto & v : clipped_vertices) {
+        sx += v.x();
+        sy += v.y();
+      }
+      ref_point.x = sx / static_cast<double>(clipped_vertices.size());
+      ref_point.y = sy / static_cast<double>(clipped_vertices.size());
+    }
+    const auto nearest_seg_idx =
+      autoware::motion_utils::findNearestSegmentIndex(reference_path_.points, ref_point);
+    const auto project_vertex = [&](const autoware_utils::Point2d & vertex) {
       auto point = pose.position;
       point.x = vertex.x();
       point.y = vertex.y();
@@ -1037,6 +1085,15 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::detectTarget(
       max_lon = std::max(max_lon, lon);
       min_lat = std::min(min_lat, lat);
       max_lat = std::max(max_lat, lat);
+    };
+    if (!clipped_vertices.empty()) {
+      for (const auto & vertex : clipped_vertices) {
+        project_vertex(vertex);
+      }
+    } else {
+      for (const auto & vertex : footprint.outer()) {
+        project_vertex(vertex);
+      }
     }
     if (
       !std::isfinite(min_lon) || !std::isfinite(max_lon) || !std::isfinite(min_lat) ||
@@ -1156,6 +1213,24 @@ std::optional<AvoidanceTarget> SimpleAvoidanceModule::getActiveTargetOrHeldTarge
     debug_data_.target = active_target_;
   } else if (auto updated = updateTargetMetrics(*active_target_)) {
     active_target_ = updated;
+  }
+
+  if (!isCommittedOrReturning()) {
+    if (const auto nearest = detectTarget(); nearest && nearest->uuid != active_target_->uuid) {
+      const double nearest_front = nearest->longitudinal_distance - nearest->object_half_length;
+      const double active_front =
+        active_target_->longitudinal_distance - active_target_->object_half_length;
+      if (nearest_front + 0.5 < active_front) {
+        RCLCPP_INFO_THROTTLE(
+          getLogger(), *clock_, 1000,
+          "[SIMPLE_AVOIDANCE] switched active target to nearer obstacle old=%s(front=%.2fm) "
+          "new=%s(front=%.2fm)",
+          active_target_->uuid.c_str(), active_front, nearest->uuid.c_str(), nearest_front);
+        active_target_ = nearest;
+        debug_data_.target = active_target_;
+        return active_target_;
+      }
+    }
   }
 
   if (
@@ -2569,7 +2644,7 @@ BehaviorModuleOutput SimpleAvoidanceModule::continueCommittedPath(
       shifted_path.path.points, shifted_path.path.points.front().point.pose.position,
       *initial_return_end_);
     if (std::isfinite(ret_end_s)) {
-      check_end_s = ret_end_s + parameters_->return_distance_after_object;
+      check_end_s = ret_end_s + calcPostReturnCheckMargin(0.0);
     }
   }
   if (reason == InfeasibleReason::NONE) {
@@ -3364,7 +3439,11 @@ bool SimpleAvoidanceModule::hasOppositeLaneConflict() const
 double SimpleAvoidanceModule::calcPostReturnCheckMargin(const double return_length) const
 {
   const double front = std::max(0.0, planner_data_->parameters.base_link2front);
-  return std::max(parameters_->return_distance_after_object, return_length - front);
+  const double configured = parameters_->post_return_check_min_distance;
+  const double minimum = std::isfinite(configured) && configured >= 0.0
+                           ? configured
+                           : parameters_->return_distance_after_object;
+  return std::max(minimum, return_length - front);
 }
 
 std::optional<double> SimpleAvoidanceModule::calcAvoidanceCheckEndS(

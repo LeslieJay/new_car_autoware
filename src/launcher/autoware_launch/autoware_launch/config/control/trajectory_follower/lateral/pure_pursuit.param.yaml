@@ -1,17 +1,23 @@
 /**:
   ros__parameters:
-    ld_velocity_ratio: 2.4
+    ld_velocity_ratio: 1.4
     ld_lateral_error_ratio: 3.6
-    ld_curvature_ratio: 120.0
+    ld_curvature_ratio: 4.0
     long_ld_lateral_error_threshold: 0.5
-    min_lookahead_distance: 2.0
-    max_lookahead_distance: 15.0
+    min_lookahead_distance: 1.2
+    max_lookahead_distance: 5.0
     converged_steer_rad: 0.1
     reverse_min_lookahead_distance: 7.0
     prediction_ds: 0.3
-    prediction_distance_length: 21.0
+    prediction_distance_length: 8.0
     resampling_ds: 0.1
-    curvature_calculation_distance: 1.5
+    curvature_calculation_distance: 0.6
     enable_path_smoothing: false
     path_filter_moving_ave_num: 25
     publish_steering_diagnostics: false
+    # Local lookahead contraction for low-speed forward goal precision approach
+    goal_precision_distance: 2.5
+    goal_precision_full_distance: 1.0
+    goal_precision_max_vel: 0.5
+    goal_precision_max_lat_err: 0.3
+    goal_precision_min_lookahead_distance: 0.7

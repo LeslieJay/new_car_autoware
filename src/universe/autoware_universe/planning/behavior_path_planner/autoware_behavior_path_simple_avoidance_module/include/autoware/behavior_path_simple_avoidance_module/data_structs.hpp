@@ -102,6 +102,8 @@ struct SimpleAvoidanceParameters
   double shifting_lateral_jerk{0.8};
   double min_shifting_speed{0.2};
   double return_distance_after_object{2.0};
+  // A negative value uses return_distance_after_object for legacy configurations.
+  double post_return_check_min_distance{-1.0};
   bool enable_opposite_lane_borrowing{true};
   double return_extension_step{1.0};
   double max_return_extension_distance{20.0};

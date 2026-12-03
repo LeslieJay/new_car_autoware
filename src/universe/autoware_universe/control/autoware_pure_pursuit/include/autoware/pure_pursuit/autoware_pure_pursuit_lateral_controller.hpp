@@ -91,6 +91,11 @@ struct Param
   bool enable_path_smoothing;
   int path_filter_moving_ave_num;
   bool publish_steering_diagnostics;
+  double goal_precision_distance;
+  double goal_precision_full_distance;
+  double goal_precision_max_vel;
+  double goal_precision_max_lat_err;
+  double goal_precision_min_lookahead_distance;
 };
 
 struct DebugData

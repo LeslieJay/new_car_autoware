@@ -253,11 +253,15 @@ std::vector<TrajectoryPoint> EBPathSmoother::smoothTrajectory(
   }
 
   // 7. convert optimization result to trajectory
-  const auto eb_traj_points =
+  auto eb_traj_points =
     convertOptimizedPointsToTrajectory(*optimized_points, padded_traj_points, pad_start_idx);
   if (!eb_traj_points) {
     RCLCPP_WARN(logger_, "return std::nullopt since x or y error is too large");
     return get_prev_eb_traj_points();
+  }
+
+  if (is_goal_contained && !eb_traj_points->empty() && !traj_points.empty()) {
+    eb_traj_points->back().pose = traj_points.back().pose;
   }
 
   prev_eb_traj_points_ptr_ = std::make_shared<std::vector<TrajectoryPoint>>(*eb_traj_points);
@@ -330,8 +334,12 @@ void EBPathSmoother::updateConstraint(
         return p.clearance_for_fix;
       }
       if (is_goal_contained) {
-        // NOTE: fix goal and its previous pose to keep goal orientation
-        if (p.num_points - 2 <= static_cast<int>(i) || pad_start_idx - 2 <= static_cast<int>(i)) {
+        // NOTE: fix goal and terminal points within 1.5 m to preserve goal straight segment and orientation
+        const int num_goal_fix_points = std::max(
+          2, static_cast<int>(std::ceil(1.5 / std::max(p.delta_arc_length, 0.1))) + 1);
+        if (
+          p.num_points - num_goal_fix_points <= static_cast<int>(i) ||
+          pad_start_idx - num_goal_fix_points <= static_cast<int>(i)) {
           return p.clearance_for_fix;
         }
       }

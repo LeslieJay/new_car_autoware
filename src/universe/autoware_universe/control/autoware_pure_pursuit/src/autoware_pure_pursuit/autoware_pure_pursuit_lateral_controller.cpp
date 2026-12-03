@@ -91,6 +91,16 @@ PurePursuitLateralController::PurePursuitLateralController(rclcpp::Node & node)
   param_.path_filter_moving_ave_num = node.declare_parameter<int64_t>("path_filter_moving_ave_num");
   param_.publish_steering_diagnostics =
     node.declare_parameter<bool>("publish_steering_diagnostics", false);
+  param_.goal_precision_distance =
+    node.declare_parameter<double>("goal_precision_distance", 2.5);
+  param_.goal_precision_full_distance =
+    node.declare_parameter<double>("goal_precision_full_distance", 1.0);
+  param_.goal_precision_max_vel =
+    node.declare_parameter<double>("goal_precision_max_vel", 0.5);
+  param_.goal_precision_max_lat_err =
+    node.declare_parameter<double>("goal_precision_max_lat_err", 0.3);
+  param_.goal_precision_min_lookahead_distance =
+    node.declare_parameter<double>("goal_precision_min_lookahead_distance", 0.7);
 
   // Debug Publishers
   pub_debug_marker_ =
@@ -477,15 +487,37 @@ boost::optional<PpOutput> PurePursuitLateralController::calcTargetCurvature(
   // Calculate lookahead distance
 
   const bool is_reverse = (target_vel < 0);
-  const double min_lookahead_distance =
+  double min_lookahead_distance =
     is_reverse ? param_.reverse_min_lookahead_distance : param_.min_lookahead_distance;
-  double lookahead_distance =
-    is_control_output
-      ? calcLookaheadDistance(
-          lateral_error, current_curvature, current_odometry_.twist.twist.linear.x,
-          min_lookahead_distance, is_control_output)
-      : calcLookaheadDistance(
-          lateral_error, current_curvature, target_vel, min_lookahead_distance, is_control_output);
+  const double ego_vel_for_ld =
+    is_control_output ? current_odometry_.twist.twist.linear.x : target_vel;
+
+  // Locally contract min_lookahead_distance only during low-speed forward goal approach
+  // while keeping global min_lookahead_distance unchanged for cruising, turns, and avoidance.
+  if (
+    !is_reverse && !trajectory_resampled_->points.empty() &&
+    std::abs(trajectory_resampled_->points.back().longitudinal_velocity_mps) < 1e-3 &&
+    std::abs(ego_vel_for_ld) < param_.goal_precision_max_vel &&
+    std::abs(lateral_error) < param_.goal_precision_max_lat_err &&
+    param_.goal_precision_min_lookahead_distance < param_.min_lookahead_distance) {
+    const double remaining_distance = planning_utils::calcArcLengthFromWayPoint(
+      *trajectory_resampled_, *closest_idx_result, trajectory_resampled_->points.size() - 1);
+    if (remaining_distance < param_.goal_precision_distance) {
+      const double span =
+        std::max(param_.goal_precision_distance - param_.goal_precision_full_distance, 1e-3);
+      const double ratio =
+        std::clamp((remaining_distance - param_.goal_precision_full_distance) / span, 0.0, 1.0);
+      const double contracted_ld =
+        param_.goal_precision_min_lookahead_distance +
+        ratio * (param_.min_lookahead_distance - param_.goal_precision_min_lookahead_distance);
+      min_lookahead_distance = std::clamp(
+        std::max(contracted_ld, std::abs(lateral_error) + 0.15),
+        param_.goal_precision_min_lookahead_distance, param_.min_lookahead_distance);
+    }
+  }
+
+  double lookahead_distance = calcLookaheadDistance(
+    lateral_error, current_curvature, ego_vel_for_ld, min_lookahead_distance, is_control_output);
 
   // Set PurePursuit data
   pure_pursuit_->setCurrentPose(pose);

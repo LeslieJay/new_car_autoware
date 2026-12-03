@@ -312,6 +312,7 @@ planning。只有承诺前的障碍物相关不可行且满足纵向制动条件
 | `shifting_lateral_jerk` | 0.5 | 侧移横向 jerk 限制 [m/s³] |
 | `min_shifting_speed` | 1.0 | 计算 jerk 距离时的最低假设速度 [m/s] |
 | `return_distance_after_object` | 5.0 | 过障碍物后多远开始回正 [m] |
+| `post_return_check_min_distance` | -1.0 | 回正终点之后的最小碰撞检查距离 [m]，负值沿用 `return_distance_after_object` |
 | `target_lost_time_threshold` | 1.0 | 已锁定目标短暂丢失时的保持时间 [s] |
 | `target_hold_lateral_hysteresis` | 0.3 | 已锁定目标 overlap 判断的横向迟滞 [m] |
 | `commitment_distance_before_shift_start` | 2.0 | 距第一条 shift line 起点不大于此距离时提前进入 COMMITTED [m]；负值按 0 处理 |

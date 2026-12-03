@@ -33,6 +33,15 @@ rclcpp_components_register_node(${PROJECT_NAME}_lateral_controller
   EXECUTABLE ${PROJECT_NAME}_lateral_controller_exe
 )
 
+if(BUILD_TESTING)
+  ament_add_gtest(test_pure_pursuit_goal_extrapolation
+    test/test_pure_pursuit_goal_extrapolation.cpp
+  )
+  target_link_libraries(test_pure_pursuit_goal_extrapolation
+    ${PROJECT_NAME}_core
+  )
+endif()
+
 ament_auto_package(INSTALL_TO_SHARE
   launch
   config

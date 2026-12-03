@@ -20,6 +20,8 @@
 #include "autoware/path_smoother/utils/trajectory_utils.hpp"
 #include "rclcpp/time.hpp"
 
+#include <autoware_utils/geometry/geometry.hpp>
+
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -350,8 +352,54 @@ std::vector<TrajectoryPoint> ElasticBandSmoother::extendTrajectory(
     traj_points, joint_start_pose.position, joint_start_traj_seg_idx,
     joint_traj_max_length_for_smoothing, joint_traj_min_length_for_smoothing);
   if (!joint_end_traj_point_idx) {
-    return trajectory_utils::resampleTrajectoryPoints(
+    auto resampled = trajectory_utils::resampleTrajectoryPoints(
       optimized_traj_points, common_param_.output_delta_arc_length);
+    if (
+      !resampled.empty() && !traj_points.empty() &&
+      geometry_utils::isSamePoint(optimized_traj_points.back(), traj_points.back())) {
+      constexpr double goal_preserve_length = 1.0;  // [m]
+      // Preserve dense terminal segment from input path (e.g. goal_planner straight segment)
+      size_t preserve_start_idx = traj_points.size() - 1;
+      double acc_len = 0.0;
+      while (preserve_start_idx > 0) {
+        const double seg = autoware_utils::calc_distance2d(
+          traj_points.at(preserve_start_idx - 1).pose.position,
+          traj_points.at(preserve_start_idx).pose.position);
+        if (acc_len + seg > goal_preserve_length) {
+          break;
+        }
+        acc_len += seg;
+        --preserve_start_idx;
+      }
+
+      if (preserve_start_idx < traj_points.size() - 1) {
+        std::vector<TrajectoryPoint> merged;
+        merged.reserve(resampled.size() + (traj_points.size() - preserve_start_idx));
+        const auto & preserve_start_pos = traj_points.at(preserve_start_idx).pose.position;
+        double resampled_rem = autoware::motion_utils::calcArcLength(resampled);
+        for (size_t i = 0; i < resampled.size(); ++i) {
+          if (i > 0) {
+            resampled_rem -= autoware_utils::calc_distance2d(
+              resampled.at(i - 1).pose.position, resampled.at(i).pose.position);
+          }
+          if (
+            resampled_rem <= acc_len + 0.05 ||
+            autoware_utils::calc_distance2d(resampled.at(i).pose.position, preserve_start_pos) <
+              0.05) {
+            break;
+          }
+          merged.push_back(resampled.at(i));
+        }
+        for (size_t i = preserve_start_idx; i < traj_points.size(); ++i) {
+          merged.push_back(traj_points.at(i));
+        }
+        if (merged.size() >= 2) {
+          resampled = std::move(merged);
+        }
+      }
+      resampled.back().pose = traj_points.back().pose;
+    }
+    return resampled;
   }
 
   // calculate full trajectory points
