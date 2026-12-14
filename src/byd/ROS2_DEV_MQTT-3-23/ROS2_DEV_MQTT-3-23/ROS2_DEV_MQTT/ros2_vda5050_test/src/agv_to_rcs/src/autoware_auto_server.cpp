@@ -15,6 +15,8 @@
 #include "reverse_parking_planner/srv/set_goal_pose.hpp"
 #include "autoware_system_msgs/msg/autoware_state.hpp"
 #include "autoware_adapi_v1_msgs/srv/change_operation_mode.hpp"
+#include "autoware_control_msgs/msg/control.hpp"
+#include "std_msgs/msg/u_int8.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/utils.h>
 
@@ -57,6 +59,7 @@ public:
             10
         );
 
+        
         reverse_parking_client_ = this->create_client<reverse_parking_planner::srv::SetGoalPose>(
             "/agv_high_precision_reverse_controller/set_goal_pose");
 
@@ -64,6 +67,29 @@ public:
             "/api/operation_mode/change_to_autonomous");
         stop_client_ = this->create_client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>(
             "/api/operation_mode/change_to_stop");
+
+        forward_planning_timeout_ms_ = this->declare_parameter<int>("forward_planning_timeout_ms", 100000);
+
+        auto control_cmd_qos = rclcpp::QoS(rclcpp::KeepLast(10)).best_effort().durability_volatile();
+        control_cmd_sub_ = this->create_subscription<autoware_control_msgs::msg::Control>(
+            "/control/command/control_cmd",
+            control_cmd_qos,
+            [this](const autoware_control_msgs::msg::Control::SharedPtr msg) {
+                (void)msg;
+                if (!has_control_cmd_since_dispatch_.exchange(true)) {
+                    RCLCPP_INFO(this->get_logger(),
+                        "[FORWARD] Received /control/command/control_cmd data after goal dispatch.");
+                }
+            }
+        );
+
+        reverse_state_sub_ = this->create_subscription<std_msgs::msg::UInt8>(
+            "/control/reverse/state",
+            rclcpp::QoS(1).transient_local(),
+            [this](const std_msgs::msg::UInt8::SharedPtr msg) {
+                reverse_controller_state_ = msg->data;
+            }
+        );
 
         // 串行执行线程：所有 goal 都在这里依次执行
         worker_thread_ = std::thread(&AutowareAutoServer::worker_loop, this);
@@ -99,6 +125,15 @@ private:
     rclcpp::Subscription<autoware_system_msgs::msg::AutowareState>::SharedPtr state_sub_;
     std::mutex state_mutex_;
     int current_autoware_state_;
+    std::atomic<bool> arrival_latched_{false};
+
+    rclcpp::Subscription<autoware_control_msgs::msg::Control>::SharedPtr control_cmd_sub_;
+    std::atomic<bool> has_control_cmd_since_dispatch_{false};
+    std::chrono::steady_clock::time_point forward_goal_dispatch_time_;
+    int forward_planning_timeout_ms_{100000};
+
+    rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr reverse_state_sub_;
+    std::atomic<uint8_t> reverse_controller_state_{0};
 
     std::mutex pose_mutex_;
     geometry_msgs::msg::PoseWithCovarianceStamped current_pose_msg_;
@@ -194,6 +229,7 @@ private:
                     current_autoware_state_ = 0;
                     return;
                 }
+                arrival_latched_ = true;
             }
         }
         current_autoware_state_ = msg->state;
@@ -241,10 +277,14 @@ private:
     rclcpp_action::CancelResponse handle_cancel(
         const std::shared_ptr<GoalHandle> goal_handle)
     {
-        (void)goal_handle;
-        RCLCPP_INFO(this->get_logger(), "Cancel request received. Notify worker to stop.");
-        preempt_requested_ = true;
-        goal_cv_.notify_all();
+        std::lock_guard<std::mutex> lock(goal_mutex_);
+        if (active_goal_ == goal_handle) {
+            RCLCPP_INFO(this->get_logger(), "Cancel request received for active goal. Notify worker to stop.");
+            preempt_requested_ = true;
+            goal_cv_.notify_all();
+        } else {
+            RCLCPP_WARN(this->get_logger(), "Cancel request received for non-active/old goal, ignoring preemption.");
+        }
         return rclcpp_action::CancelResponse::ACCEPT;
     }
 
@@ -351,10 +391,14 @@ private:
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             current_autoware_state_ = 0;
+            arrival_latched_ = false;
         }
 
         // ---- 3. 下发目标并等待路径规划 ----
         if (forward) {
+            has_control_cmd_since_dispatch_ = false;
+            forward_goal_dispatch_time_ = std::chrono::steady_clock::now();
+
             geometry_msgs::msg::PoseStamped goal_pose_to_pub = goal->goal_pose;
             if (goal_pose_to_pub.header.stamp.sec == 0 &&
                 goal_pose_to_pub.header.stamp.nanosec == 0) {
@@ -375,6 +419,7 @@ private:
                     "Could not switch to autonomous mode after planning, will retry in loop.");
             }
         } else {
+            reverse_controller_state_ = 0;
             RCLCPP_INFO(this->get_logger(), "Waiting for reverse parking service...");
             // 可中断等待服务
             auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -399,7 +444,8 @@ private:
             request->goal_pose = goal->goal_pose;
             auto future = reverse_parking_client_->async_send_request(request);
 
-            // 可中断等待服务响应
+            // 可中断等待服务响应，加入 10s 超时防护
+            auto call_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (rclcpp::ok()) {
                 if (preempted()) {
                     handle_startup_preempt();
@@ -408,12 +454,22 @@ private:
                 if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
                     break;
                 }
+                if (std::chrono::steady_clock::now() > call_deadline) {
+                    RCLCPP_ERROR(this->get_logger(),
+                        "Timeout waiting for reverse parking service response (>10s). Planning failed!");
+                    call_stop_mode();
+                    result->success = false;
+                    result->message = "Reverse parking service response timeout";
+                    if (goal_handle->is_active()) goal_handle->abort(result);
+                    return;
+                }
             }
             if (!goal_handle->is_active()) return;
             auto response = future.get();
             if (!response->success) {
                 RCLCPP_ERROR(this->get_logger(),
                     "Reverse parking service failed: %s", response->message.c_str());
+                call_stop_mode();
                 result->success = false;
                 result->message = "Reverse parking planning failed: " + response->message;
                 if (goal_handle->is_active()) goal_handle->abort(result);
@@ -441,6 +497,37 @@ private:
         auto feedback = std::make_shared<AutowareAuto::Feedback>();
 
         while (rclcpp::ok()) {
+            // 前进规划超时检测：下发超时后若 /control/command/control_cmd 仍无数据，判定规划失败
+            if (forward && !has_control_cmd_since_dispatch_) {
+                auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - forward_goal_dispatch_time_).count();
+                if (elapsed_ms >= forward_planning_timeout_ms_) {
+                    RCLCPP_ERROR(this->get_logger(),
+                        "[FORWARD] Forward goal dispatched for >%.1fs without /control/command/control_cmd data. Planning failed!",
+                        forward_planning_timeout_ms_ / 1000.0);
+                    call_stop_mode();
+                    result->success = false;
+                    result->message = "Forward planning failed: no control_cmd data within timeout";
+                    if (goal_handle->is_active()) {
+                        goal_handle->abort(result);
+                    }
+                    return;
+                }
+            }
+
+            // 倒车控制器状态检测：若倒车控制器上报 ABORTED (4)，判定倒车规划/跟踪失败
+            if (!forward && reverse_controller_state_ == 4) {
+                RCLCPP_ERROR(this->get_logger(),
+                    "[REVERSE] Reverse controller reported ABORTED state (4). Planning/tracking failed!");
+                call_stop_mode();
+                result->success = false;
+                result->message = "Reverse controller reported ABORTED";
+                if (goal_handle->is_active()) {
+                    goal_handle->abort(result);
+                }
+                return;
+            }
+
             // 统一抢占 / 取消路径 (支持暂停状态下的新旧抢占)
             if (preempted()) {
                 RCLCPP_WARN(this->get_logger(), "[%s] Preempted/canceled, stopping.",
@@ -490,30 +577,38 @@ private:
             auto now = this->now();
             
             // 加入距离校验，判断是否是真的终点到达（规避残余状态 6 的 Bug）
-            if (state == ARRIVAL_STATE) {
-                if (dist <= 1.0) { // 只有物理距离在 1m 以内，才认可 state 6 为最终完成
+            // 同时支持锁存的 state==6，以及倒车模式下 /control/reverse/state == 3 (GOAL_REACHED)
+            bool reverse_goal_reached = (!forward && reverse_controller_state_.load() == 3);
+            if (arrival_latched_.load() || state == ARRIVAL_STATE || reverse_goal_reached) {
+                if (dist <= 1.0) { // 只有物理距离在 1m 以内，才认可到达为最终完成
                     result->success = true;
-                    result->message = "Arrived at goal (autoware state = 6)";
+                    result->message = reverse_goal_reached
+                        ? "Arrived at goal (reverse controller state = 3)"
+                        : "Arrived at goal (autoware state = 6)";
                     if (pose_ok) {
                         if (dist > DIST_TOLERANCE || yaw_diff > ANGLE_TOLERANCE) {
                             RCLCPP_WARN(this->get_logger(),
-                                "[%s] state=6 but pose slightly off target: dist=%.3f (tol %.2f), "
+                                "[%s] arrived but pose slightly off target: dist=%.3f (tol %.2f), "
                                 "yaw_diff=%.3f (tol %.2f)",
                                 mode_str.c_str(), dist, DIST_TOLERANCE, yaw_diff, ANGLE_TOLERANCE);
                             result->message += " (pose off target)";
                         }
                     }
                     goal_handle->succeed(result);
-                    RCLCPP_INFO(this->get_logger(), "[%s] Goal succeeded (state=6).", mode_str.c_str());
+                    RCLCPP_INFO(this->get_logger(),
+                        "[%s] Goal succeeded (state=%d, latched=%d, reverse_state=%u, dist=%.3fm).",
+                        mode_str.c_str(), state, arrival_latched_.load() ? 1 : 0,
+                        static_cast<unsigned>(reverse_controller_state_.load()), dist);
                     return;
                 } else {
                     {
                         std::lock_guard<std::mutex> lock(state_mutex_);
                         current_autoware_state_ = 0;
+                        arrival_latched_ = false;
                     }
                     if ((now - last_status_time).seconds() >= 1.0) {
                         RCLCPP_WARN(this->get_logger(),
-                            "[%s] Autoware state=6, but dist=%.3fm (> 1.0m). Cleared residual state.",
+                            "[%s] Arrival signal received, but dist=%.3fm (> 1.0m). Cleared residual state.",
                             mode_str.c_str(), dist);
                         last_status_time = now;
                     }

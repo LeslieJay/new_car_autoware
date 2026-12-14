@@ -1,7 +1,16 @@
-# Only track src/ - ignore everything else at repo root
+# Track source, project instructions, and explicitly listed root paths
 /*
 !/.gitignore
 !/.gitattributes
+!/AGENTS.md
+!/WORKFLOW.md
+!/.codex/
+/.codex/*
+!/.codex/skills/
+/.codex/skills/*
+!/.codex/skills/autoware-bag-diagnosis/
+/.codex/skills/autoware-bag-diagnosis/*
+!/.codex/skills/autoware-bag-diagnosis/SKILL.md
 !/src/
 !/time-capsule/
 

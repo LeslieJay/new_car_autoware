@@ -158,6 +158,10 @@ public:
     void clear_stop_charge_latched();
     std::string get_latched_charge_action_id() const;
 
+    // 标识当前是否正在执行 connect_success_auto 任务，防止重复触发与状态抖动
+    bool is_connect_auto_running() const { return connect_auto_running_.load(); }
+    void set_connect_auto_running(bool running, bool finished_successfully = false);
+
     InstantActionMessages instant_action_messages;
 
     // 接受到新数据
@@ -208,6 +212,13 @@ private:
     std::atomic<bool> start_charge_latched_{false};
     std::atomic<bool> stop_charge_latched_{false};
     std::string latched_charge_action_id_;
+
+    // connect_success_auto 执行状态与完成防抖（防止 RCS 高频重发新 UUID 导致 INITIALIZING 刷屏与覆盖订单）
+    std::atomic<bool> connect_auto_running_{false};
+    std::chrono::steady_clock::time_point last_connect_auto_finish_time_{};
+    bool has_connect_auto_finish_record_{false};
+    double last_connect_auto_x_{0.0};
+    double last_connect_auto_y_{0.0};
 
     // 中断订单消息（内部管理，线程安全）
     InterruptOrderMessage interrupt_order_message_;

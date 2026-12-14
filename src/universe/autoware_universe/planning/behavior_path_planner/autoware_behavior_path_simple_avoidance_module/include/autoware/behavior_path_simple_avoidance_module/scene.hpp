@@ -120,7 +120,9 @@ private:
   lanelet::ConstLanelets committed_adjacent_lanelets_;
   std::optional<bool> committed_side_;
   bool committed_opposite_{false};
-  void updateAdjacentLaneContext(double shift_length, const PathWithLaneId * candidate = nullptr);
+  void updateAdjacentLaneContext(
+    double shift_length, const PathWithLaneId * candidate = nullptr,
+    bool include_occupied_committed = false);
   bool isAdjacentLaneOccupied(const AvoidanceTarget & target, double shift_length) const;
   double calcPostReturnCheckMargin(double return_length) const;
   std::optional<double> calcAvoidanceCheckEndS(

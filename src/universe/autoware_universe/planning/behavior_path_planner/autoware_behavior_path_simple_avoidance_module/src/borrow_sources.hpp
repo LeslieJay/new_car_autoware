@@ -24,5 +24,7 @@ namespace autoware::behavior_path_planner
 lanelet::ConstLanelets requiredBorrowSources(
   const lanelet::ConstLanelets & sources, bool left,
   const autoware_internal_planning_msgs::msg::PathWithLaneId & path, size_t first,
-  const autoware_utils::LinearRing2d & body, double margin);
+  const autoware_utils::LinearRing2d & body, double margin,
+  const lanelet::ConstLanelets & committed_neighbors = {},
+  const geometry_msgs::msg::Pose * ego_pose = nullptr);
 }

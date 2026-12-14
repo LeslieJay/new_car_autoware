@@ -17,6 +17,7 @@
 #include "subscriber_order.h"
 #include "publishers_agv_state.h"
 #include "client_request_charging.h"
+#include <cmath>
 
 /*****************************************************************************************
 * @brief:      类的构造函数
@@ -244,10 +245,25 @@ void InstantActionsListener::update_from_mqtt(const AGVInstantActions &mqtt_inst
 * @date:       2024-11-10
 * @version:    V0.0
 ******************************************************************************************/
+void InstantActionsListener::set_connect_auto_running(bool running, bool finished_successfully) {
+    std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    connect_auto_running_.store(running);
+    if (!running && finished_successfully) {
+        last_connect_auto_finish_time_ = std::chrono::steady_clock::now();
+        has_connect_auto_finish_record_ = true;
+        last_connect_auto_x_ = m_goal_node_x;
+        last_connect_auto_y_ = m_goal_node_y;
+    }
+}
+
 void InstantActionsListener::instant_action_callback(const AGVInstantActions &msg){
     
     // 尝试获取互斥锁,离开作用域时，会自动调用unlock()释放互斥锁
     std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    if (msg.actions.empty()) {
+        RCLCPP_WARN(node_->get_logger(), "收到空的 instantActions 消息，忽略！");
+        return;
+    }
     // 接收到消息之后进行判断，剔除掉重复的数据
     if(receive_new_messages){
         // 旧消息的处理-重复的全局任务消息
@@ -264,14 +280,49 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
         RCLCPP_INFO(node_->get_logger(), "持续连接中！");
         return;
     }
-    
+
+    // 先解析本次消息类型，防止被忽略的消息提前污染 action_type / last_action_id
+    const std::string incoming_action_type = msg.actions[0].action_type;
+    ActionType action_type_convert = convertActionTypeOrThrow(incoming_action_type);
+
+    // 防重入保护：当前已有活跃订单或正在执行/等待执行 connect_success_auto 时，
+    // 直接忽略重复下发（即使 RCS 每次生成新 UUID），避免覆盖订单状态、触发 INITIALIZING 刷屏与 RUNNING/INITIALIZING 抖动
+    if (action_type_convert == ActionType::CONNECT_SUCCESS_AUTO) {
+        if ((order_listener_ && order_listener_->get_order) ||
+            connect_auto_running_.load() ||
+            action_type == "connect_success_auto") {
+            last_msg_time_ = std::chrono::steady_clock::now();
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 2000,
+                "忽略重复/并发的 connect_success_auto (action_id=%s): 当前已有活跃订单(get_order=%d)或正在执行 connect_success_auto(running=%d)",
+                msg.actions[0].action_id.c_str(),
+                (order_listener_ && order_listener_->get_order) ? 1 : 0,
+                connect_auto_running_.load() ? 1 : 0);
+            return;
+        }
+        // 完成防抖：刚成功完成同目标点的 connect_success_auto 后 3 秒内，忽略在途滞后的重复报文
+        if (has_connect_auto_finish_record_ && msg.actions[0].action_parameters.size() >= 2) {
+            auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - last_connect_auto_finish_time_).count();
+            double px = msg.actions[0].action_parameters[0].value.number_value;
+            double py = msg.actions[0].action_parameters[1].value.number_value;
+            double target_dist = std::hypot(px - last_connect_auto_x_, py - last_connect_auto_y_);
+            if (elapsed_ms < 3000 && target_dist < 0.5) {
+                last_msg_time_ = std::chrono::steady_clock::now();
+                RCLCPP_WARN_THROTTLE(
+                    node_->get_logger(), *node_->get_clock(), 2000,
+                    "忽略刚完成同目标点的滞后 connect_success_auto (action_id=%s, elapsed=%ldms, dist=%.2fm)",
+                    msg.actions[0].action_id.c_str(), static_cast<long>(elapsed_ms), target_dist);
+                return;
+            }
+        }
+    }
+
     // 记录最近消息的action数据
     last_action_id  = msg.actions[0].action_id;
 
     // 数据解析
-    action_type = msg.actions[0].action_type;
-    
-    ActionType action_type_convert = convertActionTypeOrThrow(action_type);
+    action_type = incoming_action_type;
 
     // ========== 新增：循环内每次更新后输出 ==========
     std::cout << "Updated instant_action_messages_ info in loop: "
@@ -281,8 +332,16 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
 
     case ActionType::CONNECT_SUCCESS_AUTO:
 
+        if (msg.actions[0].action_parameters.size() < 3) {
+            RCLCPP_ERROR(node_->get_logger(), "connect_success_auto 参数不足（需要 x, y, theta，实际=%zu），忽略！",
+                msg.actions[0].action_parameters.size());
+            action_type = "no_message_received";
+            return;
+        }
+
         RCLCPP_INFO(node_->get_logger(), "正在向最近节点位置移动！");
 
+        connect_auto_running_.store(true);
         m_goal_node_x = msg.actions[0].action_parameters[0].value.number_value;
         m_goal_node_y = msg.actions[0].action_parameters[1].value.number_value;
         m_goal_node_theta = msg.actions[0].action_parameters[2].value.number_value;
@@ -582,6 +641,10 @@ void InstantActionsListener::timer_callback(){
             (action_type == "stop_charge" && stop_charge_latched_.load())) {
             RCLCPP_INFO(node_->get_logger(), "保留锁存的充电动作 (%s)，跳过超时重置", action_type.c_str());
         } else {
+            if (action_type == "connect_success_auto") {
+                // 超过 10s 仍未被执行消费，释放运行标志防止死锁
+                connect_auto_running_.store(false);
+            }
             action_type = "no_message_received";
         }
     }

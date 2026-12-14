@@ -265,10 +265,9 @@ void IdleStateBehaviors::OnTaskCompleted(){
         // 更新当前位姿数据
         current_pose_ = current_pose_listener->get_current_pose();
         RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "任务完成，wait for task！");
-        // 是否接受到命令
-        // if(instant_action_messages_.action_type == "connect_success_auto" || order_messages_.node_size != 0){
-        if(instant_action_messages_.action_type == "connect_success_auto" || order_messages_.node_size != 0){
-            std::cout << "接收到instant_action命令！" << std::endl;
+        // 是否接受到命令（必须以 order_listener->get_order 为准，避免 OrderFinished 保留历史 node_size 导致误判有新任务）
+        if(instant_action_messages_.action_type == "connect_success_auto" || order_listener->get_order){
+            std::cout << "接收到新任务命令！" << std::endl;
 
             get_order = true;
 

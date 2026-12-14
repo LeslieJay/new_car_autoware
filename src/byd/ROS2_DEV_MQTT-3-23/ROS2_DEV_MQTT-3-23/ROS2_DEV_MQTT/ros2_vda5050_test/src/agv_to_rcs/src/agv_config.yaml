@@ -35,7 +35,7 @@ physical_parameters:
   width: 0.8
   length: 1.2
 agv_position:
-  map_id: "22"
+  map_id: "1202"
   position_initialized: true
 operating_mode: "AUTOMATIC"  # MANUAL
 fork_running_height: 0
@@ -52,10 +52,10 @@ max_pause_time: 600	# 最大暂停时长
 # 通信配置
 communication_mode: "dual_channel"  # "ros2_only", "mqtt_only", "dual_channel"
 enable_mqtt_subscription: true
-mqtt_broker_host: "agv.byd.com"  # "10.28.25.114"
-mqtt_broker_port: 1883
-mqtt_username: "root"  # MQTT用户名（为空表示不需要认证）
-mqtt_password: "Root1234#$"  # MQTT密码（为空表示不需要认证）
+mqtt_broker_host: "221.179.18.137"  # "10.28.25.114"
+mqtt_broker_port: 1884
+mqtt_username: "mqtt-client"  # MQTT用户名（为空表示不需要认证）
+mqtt_password: "hengyang_tractor@mqtt"  # mqtt密码（为空表示不需要认证）
 mqtt_order_topic: "uagv/v1/BYD/qaa0002/order"
 mqtt_instant_action_topic: "uagv/v1/BYD/qaa0002/instantActions"
 

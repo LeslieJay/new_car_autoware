@@ -92,7 +92,7 @@ inline const char * toString(const InfeasibleReason reason)
 struct SimpleAvoidanceParameters
 {
   double th_moving_speed{0.5};
-  double min_forward_distance{0.5};
+  double min_forward_distance{7.0};
   double max_forward_distance{60.0};
   double lateral_margin{0.4};
   double longitudinal_margin_before_object_front{0.4};

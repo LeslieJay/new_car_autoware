@@ -76,7 +76,7 @@ boost::optional<autoware::shape_estimation::ReferenceYawInfo> getReferenceYawInf
     // 既严格小于45度以彻底杜绝90度长宽跳变与翻转，
     // 又给予L-Shape充足的搜索空间纠正初始远距离检测带来的5°~8°航向误差，杜绝航向死锁与缓慢收敛
     const float angle_range = (label == Label::TRAILER || label == Label::TRUCK)
-                                ? autoware_utils::deg2rad(15)
+                                ? autoware_utils::deg2rad(3)
                                 : autoware_utils::deg2rad(30);
     return autoware::shape_estimation::ReferenceYawInfo{yaw, angle_range};
   } else {

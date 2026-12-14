@@ -243,6 +243,9 @@ private:
     // 上一次的操作模式（用于检测状态变化）
     bool last_operation_mode_;
 
+    // 上一次是否处于目标点附近（用于边沿触发上报，避免停在点位时每秒刷屏）
+    bool last_near_goal_{false};
+
     // 强制 charging 为 false 标志
     std::atomic<bool> force_charging_false_{false};
 

@@ -2,7 +2,7 @@
   ros__parameters:
     simple_avoidance:
       th_moving_speed: 0.5
-      min_forward_distance: 0.5
+      min_forward_distance: 7.0
       max_forward_distance: 60.0
       lateral_margin: 0.4
       # 障碍物前缘前的纵向安全余量；不参与横向重叠或侧移量计算。

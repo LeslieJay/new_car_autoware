@@ -103,6 +103,7 @@ void OrderListener::OrderFinished(){
 
     // 更新任务状态
     get_order = false;
+    messages_change = false;
 
     // 保留已完成任务的节点与边状态，避免状态上报丢失上下文，直到收到新订单由 order_callback 清空
     // released_node_size = 0;
@@ -387,7 +388,7 @@ void OrderListener::order_callback(const AGVOrder &msg){
         msg_state.edge_states.push_back(one_edge_state);
 
         // 如果这条边有方向，则将对应方向push进released_edge_orientation，否则将0.0 push进
-        if (msg.edges[i].orientation_type == "TANGENTIAL" && msg.edges[i].rotation_allowed == true)
+        if ((msg.edges[i].orientation_type == "TANGENTIAL" && msg.edges[i].rotation_allowed == true) || std::abs(msg.edges[i].orientation) > 0.1)
             released_edge_orientation.push_back(msg.edges[i].orientation);
         else
             released_edge_orientation.push_back(0.0);

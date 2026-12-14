@@ -22,7 +22,9 @@
 # include <thread>
 # include <atomic>
 # include <mutex>
+# include <chrono>
 #include "autoware_system_msgs/msg/autoware_state.hpp"
+#include "autoware_control_msgs/msg/control.hpp"
 using namespace BT;
 using vda5050_interfaces::msg::ActionStates;
 
@@ -86,9 +88,17 @@ private:
     // 订阅 /byd/autoware/state 判定到达
     rclcpp::Subscription<autoware_system_msgs::msg::AutowareState>::SharedPtr autoware_state_sub_;
     std::atomic<int> current_autoware_state_{0};
+    std::atomic<int> active_target_index_{-1};
+    std::atomic<bool> target_arrived_{false};
+    std::atomic<bool> final_arrival_reported_{false};
     void autoware_state_callback(const autoware_system_msgs::msg::AutowareState::SharedPtr msg);
     std::recursive_mutex order_messages_mutex_;
     std::shared_ptr<rclcpp::Node> node_;
+
+    // 标识当前下发目标是否为前进（规划超时/失败统一由服务端 autoware_auto_server 判定并通过 Action ABORTED 反馈）
+    bool is_forward_goal_{true};
+
+    size_t get_next_segment_target_index(size_t current_idx);
 
 
     // 数据更新

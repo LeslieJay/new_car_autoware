@@ -302,7 +302,7 @@ planning。只有承诺前的障碍物相关不可行且满足纵向制动条件
 | 参数 | 默认值 | 含义 |
 |------|--------|------|
 | `th_moving_speed` | 0.5 | 超过此速度视为运动对象，忽略 |
-| `min_forward_distance` | 0.5 | 最近检测距离 [m] |
+| `min_forward_distance` | 7.0 | 最近检测距离 [m] |
 | `max_forward_distance` | 60.0 | 最远检测距离 [m] |
 | `lateral_margin` | 0.4 | 自车与障碍物之间的横向安全距离 [m] |
 | `longitudinal_margin_before_object_front` | 0.4 | 侧移完成点与障碍物前缘之间的纵向安全余量 [m] |

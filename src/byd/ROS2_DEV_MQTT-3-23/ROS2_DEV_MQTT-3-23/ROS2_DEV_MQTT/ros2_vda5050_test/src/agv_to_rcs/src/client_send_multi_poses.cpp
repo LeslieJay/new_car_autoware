@@ -81,8 +81,8 @@ void LaserSendMultiPose::send_goal(std::vector<Point> goal_points, bool forward)
     }
 
     if(!action_client_->wait_for_action_server(10s)){
-
-        RCLCPP_INFO(node_->get_logger(),"connecting out of time");
+        RCLCPP_ERROR(node_->get_logger(),"Action server autoware_auto connecting out of time");
+        flag_aborted = true;
         return;
     }
 
@@ -149,6 +149,7 @@ void LaserSendMultiPose::goal_response_callback(
 {
     if (!goal_handle) {
         RCLCPP_ERROR(node_->get_logger(), "Goal was rejected by server.");
+        flag_aborted = true;
         current_goal_handle_.reset();
         return;
     }
@@ -271,8 +272,8 @@ void QRSendMultiPose::send_goal(std::vector<agv_interfaces::msg::Poses> goal_pos
     path_poses.clear();
     
     if(!action_client_->wait_for_action_server(10s)){
-
-        RCLCPP_INFO(node_->get_logger(),"connecting out of time");
+        RCLCPP_ERROR(node_->get_logger(),"Action server autoware_auto connecting out of time");
+        flag_aborted = true;
         return;
     }
 

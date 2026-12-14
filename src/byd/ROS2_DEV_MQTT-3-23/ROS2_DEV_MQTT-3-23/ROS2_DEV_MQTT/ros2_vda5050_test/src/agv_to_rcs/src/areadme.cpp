@@ -5,7 +5,7 @@ git用法：
 3.git pull --rebase origin main下拉云端覆盖本地和自己改动无关的部分
 4.git push把融合自己代码的部分推上去
 5.另一台车上的代码必须和云端保持一致，或者git add.过了，然后直接git pull拉下来覆盖就行
-
+ros2 launch byd_launch parallel_bringup.launch.py 2>&1 | tee "launch_$(date +%Y%m%d_%H%M%S).log"
 完全放弃本地修改，直接用云端覆盖，直接
 1.git fetch origin
 2.git reset --hard origin/main
@@ -153,4 +153,67 @@ ros2 topic pub --once /uagv/v1/BYD/qaa0002/instantActions vda5050_interfaces/msg
 
 如果有残留任务，并且不可达，就会超快上报state，什么情况，这种情况能正常使用吗？
 ros平台能正常使用，但是倒车不可抢占，处理不了，怎么做待讨论
+
+先前进，再后退
+ros2 topic pub --once /uagv/v1/BYD/qaa0002/order vda5050_interfaces/msg/AGVOrder "{ header_id: 0, timestamp: '2026-11-30T14:30:00.000000', version: 'v1', manufacturer: 'BYD', serial_number: 'qaa0002', order_id: 'order-p2p-forward-reverse-001', order_update_id: 0, zone_set_id: '22', nodes: [ { node_id: 'start_node', sequence_id: 0, released: true, node_position: { x: -95.0, y: -50.0, theta: -2.681594, map_id: '22', map_description: '', allowed_deviation_xy: 0.5, allowed_deviation_theta: 0.5 }, actions: [] }, { node_id: 'forward_point_1', sequence_id: 2, released: true, node_position: { x: -89.540375, y: -45.821457, theta: -2.681594, map_id: '22', map_description: '', allowed_deviation_xy: 0.3, allowed_deviation_theta: 0.3 }, actions: [] }, { node_id: 'reverse_point_2', sequence_id: 4, released: true, node_position: { x: -71.137573, y: -36.636974, theta: -2.681593, map_id: '22', map_description: '', allowed_deviation_xy: 0.3, allowed_deviation_theta: 0.3 }, actions: [] } ], edges: [ { edge_id: 'edge_start_to_forward', sequence_id: 1, edge_description: 'forward_segment', released: true, start_node_id: 'start_node', end_node_id: 'forward_point_1', max_speed: 1.0, max_height: 0.0, orientation: 0.0, orientation_type: 'TANGENTIAL', direction: '', rotation_allowed: true, max_rotation_speed: 0.0, length: 0.0, obstacle_avoidance_channel: 0, trajectory: { degree: 1, knot_vector: [], control_points: [] }, actions: [] }, { edge_id: 'edge_forward_to_reverse', sequence_id: 3, edge_description: 'reverse_segment', released: true, start_node_id: 'forward_point_1', end_node_id: 'reverse_point_2', max_speed: 1.0, max_height: 0.0, orientation: 3.141592653589793, orientation_type: 'TANGENTIAL', direction: '', rotation_allowed: true, max_rotation_speed: 0.0, length: 0.0, obstacle_avoidance_channel: 0, trajectory: { degree: 1, knot_vector: [], control_points: [] }, actions: [] } ] }"
+前进
+ros2 topic pub --once /uagv/v1/BYD/qaa0002/order vda5050_interfaces/msg/AGVOrder "{header_id: 0, timestamp: '2026-11-30T14:30:00.000000', version: 'v1', manufacturer: 'BYD', serial_number: 'qaa0002', order_id: 'order-p2p-forward-001', order_update_id: 0, zone_set_id: '22', nodes: [{node_id: 'start_node', sequence_id: 0, released: true, node_position: {x: -95.0, y: -50.0, theta: -2.681594, map_id: '22', map_description: '', allowed_deviation_xy: 0.5, allowed_deviation_theta: 0.5}, actions: []}, {node_id: 'forward_point_1', sequence_id: 2, released: true, node_position: {x: -89.540375, y: -45.821457, theta: -2.681594, map_id: '22', map_description: '', allowed_deviation_xy: 0.3, allowed_deviation_theta: 0.3}, actions: []}], edges: [{edge_id: 'edge_start_to_forward', sequence_id: 1, edge_description: 'forward_segment', released: true, start_node_id: 'start_node', end_node_id: 'forward_point_1', max_speed: 1.0, max_height: 0.0, orientation: 0.0, orientation_type: 'TANGENTIAL', direction: '', rotation_allowed: true, max_rotation_speed: 0.0, length: 0.0, obstacle_avoidance_channel: 0, trajectory: {degree: 1, knot_vector: [], control_points: []}, actions: []}]}"
+ros2 topic pub --once /uagv/v1/BYD/qaa0002/order vda5050_interfaces/msg/AGVOrder "{header_id: 0, timestamp: '2026-11-30T14:30:00.000000', version: 'v1', manufacturer: 'BYD', serial_number: 'qaa0002', order_id: 'order-p2p-forwa', order_update_id: 0, zone_set_id: '22', nodes: [{node_id: 'start_node', sequence_id: 0, released: true, node_position: {x: -95.0, y: -50.0, theta: -2.681594, map_id: '22', map_description: '', allowed_deviation_xy: 0.5, allowed_deviation_theta: 0.5}, actions: []}, {node_id: 'forward_point_1', sequence_id: 2, released: true, node_position: {x: -102.838593, y: -40.048023, theta: 2.000949, map_id: '22', map_description: '', allowed_deviation_xy: 0.3, allowed_deviation_theta: 0.3}, actions: []}], edges: [{edge_id: 'edge_start_to_forward', sequence_id: 1, edge_description: 'forward_segment', released: true, start_node_id: 'start_node', end_node_id: 'forward_point_1', max_speed: 1.0, max_height: 0.0, orientation: 0.0, orientation_type: 'TANGENTIAL', direction: '', rotation_allowed: true, max_rotation_speed: 0.0, length: 0.0, obstacle_avoidance_channel: 0, trajectory: {degree: 1, knot_vector: [], control_points: []}, actions: []}]}"
+
+后退
+ros2 topic pub --once /uagv/v1/BYD/qaa0002/order vda5050_interfaces/msg/AGVOrder "{header_id: 3, timestamp: '2026-07-20T14:15:00.000000+08:00', version: v1, manufacturer: BYD, serial_number: qaa0002, order_id: 'task-p2p-reverse-20260720-O51P', order_update_id: 0, zone_set_id: map_floor_1, nodes: [{node_id: '1#起点', sequence_id: 0, released: true, node_position: {x: -129.75, y: -31.28, theta: 0.488, map_id: '', map_description: '', allowed_deviation_xy: 0.5, allowed_deviation_theta: 5.0}, actions: []}, {node_id: '1#终点', sequence_id: 2, released: true, node_position: {x: -129.75, y: -31.28, theta: 0.488, map_id: '', map_description: '', allowed_deviation_xy: 0.5, allowed_deviation_theta: 5.0}, actions: []}], edges: [{edge_id: 'edge_to_2_reverse', sequence_id: 1, edge_description: '', released: true, start_node_id: '1#起点', end_node_id: '1#终点', max_speed: 1.0, max_height: 0.0, orientation: 3.141592653589793, orientation_type: TANGENTIAL, direction: '', rotation_allowed: true, max_rotation_speed: 0.0, length: 14.085, obstacle_avoidance_channel: 0, trajectory: {degree: 1, knot_vector: [], control_points: []}, actions: []}]}"
+
+
+启动dfy
+npx --registry=https://registry.npmmirror.com @deepseek-ai/dsh@latest web
+
+
+# 1. 全局安装（建议也指定国内镜像源）
+npm install -g @deepseek-ai/dsh --registry=https://registry.npmmirror.com
+
+# 2. 以后每次启动，直接运行
+dsh web
+
+
+
+今天在 ROS2_DEV_MQTT-3-23（agv_to_rcs 包）中一共修复并验证了 6 个核心问题：
+
+1. 前进 / 倒车规划失败无上报（未将 actionStatus 置为 FAILED）
+问题：下发前进或倒车目标后若底层规划失败，服务端没有上报机制，state 不会变为 FAILED。
+修复：
+在 autoware_auto_server.cpp 中新增：
+前进规划超时检测：订阅 /control/command/control_cmd（QoS 匹配为 best_effort().durability_volatile()），下发目标后在超时参数 forward_planning_timeout_ms（当前测试设为 100000 ms，正式可改回 10000 ms）内未收到控制指令则中止任务（abort）；
+倒车规划失败检测：根据倒车服务 /agv_high_precision_reverse_controller/set_goal_pose 返回 success == false、服务超时（10s）或 /control/reverse/state == 4（ABORTED）中止任务。
+在 state_running_behaviors.cpp 中捕获 flag_aborted，将 actionStatus 同步更新为 FAILED 并立即上报 uagv/v1/BYD/qaa0002/state。
+同步在 CMakeLists.txt 和 package.xml 中补充 autoware_control_msgs 依赖。
+2. 倒车规划失败后状态机卡死在 lock 态，无法接收新任务
+问题：倒车规划失败后行为树切入 lock 故障态，导致后续无法继续接收新的倒车/前进任务。
+修复：
+在 state_running_behaviors.cpp 中，规划失败（PLANNING_FAILED）结算后清理订单状态并退回 idle 状态（而非进入 lock），允许直接接受新任务；
+在 autoware_auto_server.cpp 中确保倒车失败时安全 abort 并归还 worker_loop 串行线程，不卡死后续 goal。
+3. 前进任务未超时却提前报错 Stop mode switch f再在再在再在再在再在再再向  ailed
+问题：客户端（state_running_behaviors.cpp）和服务端（autoware_auto_server.cpp）存在重复的 10s 前进超时判断，客户端 10s 就提前取消任务并触发 call_stop_mode()；且旧 goal 的 cancel 请求可能误取消正在执行的新 goal。
+修复：
+移除 state_running_behaviors.cpp 中重复的前进 10s 超时逻辑，统一由 autoware_auto_server.cpp 作为唯一超时判定源；
+在 AutowareAutoServer::handle_cancel 中增加 active_goal_ == goal_handle 校验，防止旧句柄误抢占。
+4. 到达终点后 actionStatus 停留在 RUNNING，未变为 FINISHED
+问题：单次 state == 6 信号容易被后续状态覆盖丢失；倒车到达 /control/reverse/state == 3 未纳入服务端完成判定；OnReceiveOrder 主循环未检查服务端返回的 get_flag_finish()。
+修复：
+在 autoware_auto_server.cpp 中增加 arrival_latched_ 锁存 state == 6，并支持倒车模式 /control/reverse/state == 3（GOAL_REACHED）结合物理距离校验（<= 1.0m）完成 goal；
+在 state_running_behaviors.cpp 中增加 target_arrived_ 锁存、get_flag_finish() 检查及 final_arrival_reported_ 去重，到达终点时同步更新 last_node_id 和 actionStatus = "FINISHED" 并立即上报。
+5. 多段（先前进再倒车）任务切换时高频刷屏 & 状态回退为 INITIALIZING
+问题：
+publishers_agv_state.cpp 中停在目标点附近会每秒重复上报，且 autoware_state_callback 对残余 state == 6 每次都触发上报；
+分段切换时新下发目标未及时保持 RUNNING。
+修复：
+在 publishers_agv_state.h 和 publishers_agv_state.cpp 中将 near_goal 改为边沿触发，且每个定时周期最多上报一次；
+在 state_running_behaviors.cpp 中仅在 is_final_goal 到达时触发一次终点上报，并在目标下发与段间推进时立即保持/切换为 RUNNING。
+6. connect_success_auto 高频重发新 UUID 引发 INITIALIZING <-> RUNNING 刷屏死循环
+问题：RCS 高频下发带随机新 UUID 的 connect_success_auto，绕过了 last_action_id 去重，反复覆写 order_listener 状态为 INITIALIZING 并触发立即上报，与 RUNNING 反复抖动。
+修复：
+在 subscriber_instant_action.h 与 subscriber_instant_action.cpp 中增加 connect_auto_running_ 防重入锁与 3s 同目标点完成防抖：当前有活跃订单或正在执行 connect_success_auto 时直接忽略重复报文；
+在 state_running_behaviors.cpp 中完善 connect_success_auto 的 INITIALIZING -> RUNNING -> FINISHED/FAILED 状态流转与距离校验；
+同时排查出日志中 headerId: 845875 来自同 MQTT Broker 上另一个共用 qaa0002 的残留旧进程/其他实例，重启清理后恢复正常。
+
+小提醒：正式上线前记得把 autoware_auto_server.cpp 里用于测试的 forward_planning_timeout_ms 默认值从 100000（100s）改回 10000（10s）。
 

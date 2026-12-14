@@ -97,6 +97,36 @@ TEST(BorrowWindow, SelectsOnlyBoundariesReachedByTheSweptBody)
   EXPECT_EQ(needed.front().id(), 2);
 }
 
+TEST(BorrowWindow, IncludesOccupiedCommittedNeighborBeforeDownstreamReturn)
+{
+  const auto edge = [](long id, double x, double y) {
+    return lanelet::LineString3d(id, {lanelet::Point3d(id + 100, x, y, 0.0),
+                                     lanelet::Point3d(id + 200, x + 20.0, y, 0.0)});
+  };
+  const auto shared_edge = edge(11, 0, 2);
+  const lanelet::Lanelet first(10, shared_edge, edge(12, 0, -2));
+  const lanelet::Lanelet second(20, edge(21, 20, 2), edge(22, 20, -2));
+  const lanelet::Lanelet neighbor(30, edge(31, 0, 6), shared_edge);
+  const autoware_utils::LinearRing2d body{{-1, -.5}, {-1, .5}, {1, .5}, {1, -.5}, {-1, -.5}};
+  auto path = makeStraightOutput(3).path;
+  auto & points = path.points;
+  points[0].point.pose.position.x = 10;
+  points[0].point.pose.position.y = 4;
+  points[1].point.pose.position.x = 25;
+  points[1].point.pose.position.y = 4;
+  points[2].point.pose.position.x = 32;
+  auto ego = points.front().point.pose;
+  auto needed = requiredBorrowSources({first, second}, true, path, 0, body, 0, {neighbor}, &ego);
+  ASSERT_EQ(needed.size(), 2U);
+  EXPECT_EQ(needed.front().id(), first.id());
+  EXPECT_EQ(needed.back().id(), second.id());
+
+  ego = points[1].point.pose;
+  needed = requiredBorrowSources({first, second}, true, path, 1, body, 0, {neighbor}, &ego);
+  ASSERT_EQ(needed.size(), 1U);
+  EXPECT_EQ(needed.front().id(), second.id());
+}
+
 void addStraightLaneBounds(BehaviorModuleOutput & output, const double half_width)
 {
   output.path.left_bound.clear();

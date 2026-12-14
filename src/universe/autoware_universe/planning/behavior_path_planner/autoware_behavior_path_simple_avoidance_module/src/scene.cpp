@@ -2850,7 +2850,8 @@ bool SimpleAvoidanceModule::tryExtendReturn(ShiftedPath & path)
     const auto old_side = adjacent_lane_is_left_;
     const bool old_opposite = opposite_lane_borrowing_;
     if (old_side && active_trailer_configuration_.geometries.empty()) {
-      updateAdjacentLaneContext(committed_shift_, &candidate.path);
+      updateAdjacentLaneContext(
+        committed_shift_, &candidate.path, isCommittedOrReturning() && committed_side_ == old_side);
     }
     if (
       !hasOppositeLaneConflict() &&
@@ -3146,7 +3147,8 @@ bool SimpleAvoidanceModule::hasReusablePreviousPath() const
 // the body. Intermediate lanes may be traversed wholly within the neighbor.
 lanelet::ConstLanelets requiredBorrowSources(
   const lanelet::ConstLanelets & sources, const bool left, const PathWithLaneId & path,
-  const size_t first, const autoware_utils::LinearRing2d & body, const double margin)
+  const size_t first, const autoware_utils::LinearRing2d & body, const double margin,
+  const lanelet::ConstLanelets & committed_neighbors, const geometry_msgs::msg::Pose * ego_pose)
 {
   if (first >= path.points.size() || body.empty()) {
     return {};
@@ -3155,11 +3157,37 @@ lanelet::ConstLanelets requiredBorrowSources(
   for (const auto & p : body) {
     radius = std::max(radius, std::hypot(p.x(), p.y()));
   }
+  // The original crossing can already be behind ego. Anchor the range at any
+  // still occupied, committed neighbor before looking for future crossings.
+  std::vector<lanelet::Id> occupied_boundaries;
+  if (ego_pose && !committed_neighbors.empty()) {
+    autoware_utils::Polygon2d ego_body;
+    ego_body.outer() = autoware_utils::transform_vector(body, autoware_utils::pose2transform(*ego_pose));
+    boost::geometry::correct(ego_body);
+    for (const auto & neighbor : committed_neighbors) {
+      autoware_utils::Polygon2d lane;
+      for (const auto & point : neighbor.polygon2d().basicPolygon()) {
+        lane.outer().emplace_back(point.x(), point.y());
+      }
+      boost::geometry::correct(lane);
+      if (boost::geometry::is_valid(lane) && boost::geometry::intersects(ego_body, lane)) {
+        occupied_boundaries.push_back((left ? neighbor.rightBound() : neighbor.leftBound()).id());
+      }
+    }
+  }
+
   size_t begin = sources.size();
   size_t end = 0;
   for (size_t n = 0; n < sources.size(); ++n) {
+    const auto boundary = left ? sources[n].leftBound() : sources[n].rightBound();
+    if (std::find(occupied_boundaries.begin(), occupied_boundaries.end(), boundary.id()) !=
+        occupied_boundaries.end()) {
+      begin = std::min(begin, n);
+      end = n;
+      continue;
+    }
     autoware_utils::LineString2d line;
-    appendLaneletBoundary(line, left ? sources[n].leftBound() : sources[n].rightBound());
+    appendLaneletBoundary(line, boundary);
     BoundaryRTree tree;
     insertLineSegments(line, tree);
     for (size_t i = first; i < path.points.size(); ++i) {
@@ -3211,7 +3239,7 @@ lanelet::ConstLanelets requiredBorrowSources(
 }
 
 void SimpleAvoidanceModule::updateAdjacentLaneContext(
-  const double shift_length, const PathWithLaneId * candidate)
+  const double shift_length, const PathWithLaneId * candidate, const bool include_occupied_committed)
 {
   adjacent_lanelets_.clear();
   adjacent_lane_is_left_.reset();
@@ -3230,12 +3258,14 @@ void SimpleAvoidanceModule::updateAdjacentLaneContext(
 
   lanelet::ConstLanelets adjacent;
   std::optional<bool> opposite;
+  const auto ego_pose = getEgoPose();
   const auto sources = candidate && !candidate->points.empty()
                          ? requiredBorrowSources(
                              current_lanelets_, borrow_left, *candidate,
                              planner_data_->findEgoIndex(candidate->points),
                              planner_data_->parameters.vehicle_info.createFootprint(),
-                             parameters_->road_boundary_margin)
+                             parameters_->road_boundary_margin, committed_adjacent_lanelets_,
+                             include_occupied_committed ? &ego_pose : nullptr)
                          : current_lanelets_;
   for (const auto & source : sources) {
     const auto boundary = borrow_left ? source.leftBound() : source.rightBound();

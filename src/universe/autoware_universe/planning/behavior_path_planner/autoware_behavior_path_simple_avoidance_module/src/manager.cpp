@@ -32,7 +32,7 @@ void SimpleAvoidanceModuleManager::init(rclcpp::Node * node)
   // These are fallback defaults. Runtime tuning normally comes from
   // config/simple_avoidance.param.yaml.
   p.th_moving_speed = node->declare_parameter<double>(ns + "th_moving_speed", 0.5);
-  p.min_forward_distance = node->declare_parameter<double>(ns + "min_forward_distance", 0.5);
+  p.min_forward_distance = node->declare_parameter<double>(ns + "min_forward_distance", 7.0);
   p.max_forward_distance = node->declare_parameter<double>(ns + "max_forward_distance", 60.0);
   p.lateral_margin = node->declare_parameter<double>(ns + "lateral_margin", 0.4);
   p.longitudinal_margin_before_object_front =

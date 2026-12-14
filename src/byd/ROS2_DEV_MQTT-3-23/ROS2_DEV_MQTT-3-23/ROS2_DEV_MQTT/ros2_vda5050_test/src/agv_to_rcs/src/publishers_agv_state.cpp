@@ -257,14 +257,15 @@ void AGVDataPublish::State_timer_callback(){
         order_messages_ = order_listener_->get_order_messages();
     }
 
+    bool should_publish = false;
+
     // 检测 driving 状态发生变化，立即上报 state
     if (get_driving_fn_) {
         bool current_driving = get_driving_fn_();
         // 如果 driving 状态发生变化，立即发布 state
         if (last_driving_state_ != current_driving) {
             RCLCPP_INFO(node_->get_logger(), "检测到 driving 状态发生变化，立即上报 state");
-            // 立即发布数据
-            this->state_timer_callback();
+            should_publish = true;
         }
         // 更新上一次的 driving 状态
         last_driving_state_ = current_driving;
@@ -277,24 +278,31 @@ void AGVDataPublish::State_timer_callback(){
             RCLCPP_INFO(node_->get_logger(), "检测到操作模式发生变化（%s -> %s），立即上报 state",
                 last_operation_mode_ ? "AUTOMATIC" : "MANUAL",
                 current_operation_mode ? "AUTOMATIC" : "MANUAL");
-            this->state_timer_callback();
+            should_publish = true;
         }
         last_operation_mode_ = current_operation_mode;
     }
 
-    // 达到目标位姿附近时立即发送当前状态
-    if (abs(current_pose_.current_x - order_messages_.current_goal_x)<= 0.2 && abs(current_pose_.current_y - order_messages_.current_goal_y)<=0.2 && ( fmod(abs(current_pose_.current_theta - order_messages_.current_goal_theta),6.28)<=0.3 ||  fmod(abs(current_pose_.current_theta - order_messages_.current_goal_theta),6.28)>=(6.28-0.3) )){
-        // 计数器清零
+    // 达到目标位姿附近时边沿触发发送一次状态（避免停留在目标点时每秒刷屏）
+    bool near_goal = (order_listener_ && order_listener_->get_order) &&
+        (std::abs(current_pose_.current_x - order_messages_.current_goal_x) <= 0.2 &&
+         std::abs(current_pose_.current_y - order_messages_.current_goal_y) <= 0.2 &&
+         (std::fmod(std::abs(current_pose_.current_theta - order_messages_.current_goal_theta), 6.28) <= 0.3 ||
+          std::fmod(std::abs(current_pose_.current_theta - order_messages_.current_goal_theta), 6.28) >= (6.28 - 0.3)));
+    if (near_goal && !last_near_goal_) {
         count_time = 0;
-        // 发布数据
-        this->state_timer_callback();
+        should_publish = true;
     }
-    // 每30s发布一次状态
-    if(count_time >=30){
+    last_near_goal_ = near_goal;
 
+    // 每30s发布一次状态
+    if(count_time >= 30){
         // 计数器清零
         count_time = 0;
-        // 发布数据
+        should_publish = true;
+    }
+
+    if (should_publish) {
         this->state_timer_callback();
     }
     

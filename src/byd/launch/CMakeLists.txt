@@ -8,6 +8,7 @@ install(FILES
   parallel_bringup.launch.py
   drivers.launch.py
   applications.launch.py
+  desktop_run.launch.py
   reverse_parking.launch.py
   pedestrian_safety_stop.launch.py
   launch_utils.py
