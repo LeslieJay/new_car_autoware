@@ -59,8 +59,8 @@ void MultipleVehicleTracker::alignOrientationSigns()
     big_vehicle_tracker_.signBeliefConfidence() >= normal_vehicle_tracker_.signBeliefConfidence();
   VehicleTracker & leader = big_leads ? big_vehicle_tracker_ : normal_vehicle_tracker_;
   VehicleTracker & follower = big_leads ? normal_vehicle_tracker_ : big_vehicle_tracker_;
-  // Inhibit cross-layer orientation flip if leader velocity is low (< 1.5 m/s) to prevent stationary false flips
-  if (std::abs(leader.getVelocityState()) < 1.5) {
+  // Inhibit cross-layer orientation flip if leader is stationary or velocity is low (< 1.5 m/s)
+  if (leader.isStationaryState() || std::abs(leader.getVelocityState()) < 1.5) {
     return;
   }
 
@@ -89,6 +89,19 @@ void MultipleVehicleTracker::setObjectShape(const autoware_perception_msgs::msg:
 {
   big_vehicle_tracker_.setObjectShape(shape);
   normal_vehicle_tracker_.setObjectShape(shape);
+}
+
+types::DynamicObject MultipleVehicleTracker::commitStableShape(
+  const types::DynamicObject & measurement,
+  const autoware_perception_msgs::msg::Shape & smoothed_shape)
+{
+  const auto label = getHighestProbLabel();
+  const bool is_big =
+    (label == classes::Label::BUS || label == classes::Label::TRUCK ||
+     label == classes::Label::TRAILER);
+  const auto big_aligned = big_vehicle_tracker_.commitStableShape(measurement, smoothed_shape);
+  const auto normal_aligned = normal_vehicle_tracker_.commitStableShape(measurement, smoothed_shape);
+  return is_big ? big_aligned : normal_aligned;
 }
 
 void MultipleVehicleTracker::mergeFootprintFrom(

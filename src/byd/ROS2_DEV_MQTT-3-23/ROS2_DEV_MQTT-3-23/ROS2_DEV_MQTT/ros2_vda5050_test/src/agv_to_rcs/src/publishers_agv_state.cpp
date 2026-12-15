@@ -432,7 +432,7 @@ void AGVDataPublish::state_timer_callback(const std::string& fault_code){
         message.battery_state.charging = 0;
     }
     // message.battery_state.charging = battery_messages_.battery_status;
-    message.battery_state.voltage = battery_messages_.total_voltage + 2; // 应rcs要求，这边加上2再发给rcs
+    message.battery_state.voltage = battery_messages_.total_voltage;
     message.battery_state.current = battery_messages_.total_current;
 
     // 地图信息

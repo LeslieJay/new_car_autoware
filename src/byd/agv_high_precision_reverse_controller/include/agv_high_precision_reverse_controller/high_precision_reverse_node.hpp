@@ -30,6 +30,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <tier4_control_msgs/srv/set_pause.hpp>
@@ -127,6 +128,9 @@ private:
   std::vector<PathPoint> generateReversePath() const;
   autoware_planning_msgs::msg::Trajectory makeTrajectory() const;
   void publishObservability(const TrackingResult * result = nullptr);
+  void publishStatus(const TrackingResult * result = nullptr);
+  static const char * stateName(State state);
+  static const char * handoffPhaseName(HandoffPhase phase);
   void publishCommand(double steering, double acceleration, double speed);
   void publishGear(bool reverse);
   void publishSignals(bool reversing, bool stopped);
@@ -146,6 +150,7 @@ private:
   rclcpp::Publisher<autoware_vehicle_msgs::msg::TurnIndicatorsCommand>::SharedPtr indicators_pub_;
   rclcpp::Publisher<autoware_vehicle_msgs::msg::HazardLightsCommand>::SharedPtr hazards_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr debug_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr state_pub_;
   rclcpp::Service<SetGoalPose>::SharedPtr set_goal_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr replan_service_;
@@ -170,6 +175,8 @@ private:
   rclcpp::Time last_observability_publish_;
   State state_{State::IDLE};
   HandoffPhase handoff_phase_{HandoffPhase::NONE};
+  std::string state_reason_{"ready"};
+  std::string plan_summary_{"none"};
   std::uint8_t rear_warning_level_{0U};
   std::size_t settled_cycles_{0U};
   bool has_goal_{false};

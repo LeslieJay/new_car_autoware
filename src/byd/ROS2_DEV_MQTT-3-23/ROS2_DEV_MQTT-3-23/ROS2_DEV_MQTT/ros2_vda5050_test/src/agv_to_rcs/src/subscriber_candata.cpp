@@ -47,6 +47,11 @@ CanDataListener::CanDataListener(std::shared_ptr<rclcpp::Node> node):node_(node)
         agv_config.serial_number + "/automatic_switch_", 1, 
         std::bind(&CanDataListener::qr_automatic_switch_callback, this, std::placeholders::_1));
 
+    // 创建底盘控制模式订阅者（订阅can_ws根据0x181报文发布的手动/自动模式话题）
+    control_mode_subscription_ = node_->create_subscription<autoware_vehicle_msgs::msg::ControlModeReport>(
+        "/vehicle/status/control_mode", 10,
+        std::bind(&CanDataListener::control_mode_callback, this, std::placeholders::_1));
+
     // 创建定时器，用于检测数据接收超时
     timer_ = node_->create_wall_timer(std::chrono::milliseconds(100), 
         std::bind(&CanDataListener::timer_callback, this));
@@ -56,6 +61,9 @@ CanDataListener::CanDataListener(std::shared_ptr<rclcpp::Node> node):node_(node)
     get_err_data_flag = false;
     get_hardware_data_flag = false;
     get_qr_automatic_switch_flag = false;
+    get_control_mode_flag = false;
+    has_control_mode_flag_ = false;
+    control_mode_report_.mode = autoware_vehicle_msgs::msg::ControlModeReport::NO_COMMAND;
 
     io_data_is_error = false;
     err_data_is_error = false;
@@ -70,6 +78,7 @@ CanDataListener::CanDataListener(std::shared_ptr<rclcpp::Node> node):node_(node)
     last_err_data_time_ = std::chrono::steady_clock::now();
     last_hardware_data_time_ = std::chrono::steady_clock::now();
     last_qr_automatic_switch_time_ = std::chrono::steady_clock::now();
+    last_control_mode_time_ = std::chrono::steady_clock::now();
 }
 
 /*****************************************************************************************
@@ -125,18 +134,23 @@ ref_slam_interface::msg::HardwareData CanDataListener::get_hardware_data(){
 bool CanDataListener::get_operation_mode(){
     // 尝试获取互斥锁,离开作用域时，会自动调用unlock()释放互斥锁
     std::lock_guard<std::mutex> lock(data_mutex_);
+    // 优先使用来自can_ws的/vehicle/status/control_mode话题（0x181 BYTE4 bit0）
+    if (has_control_mode_flag_) {
+        return control_mode_report_.mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS;
+    }
     if (agv_config.vehicle_type == "laser")
     {
-        // RCLCPP_INFO(node_->get_logger(),"io_data_.auto_manual_switch: %d",io_data_.auto_manual_switch);
-        // 强制设置为自动模式
-        return 1;
-        // return io_data_.auto_manual_switch;
+        if (get_io_data_flag) {
+            return io_data_.auto_manual_switch;
+        }
+        return agv_config.operating_mode != "MANUAL";
     }
     else if (agv_config.vehicle_type == "qr")
     {
-        // RCLCPP_INFO(node_->get_logger(),"qr_automatic_switch_.automatic_status: %d",qr_automatic_switch_.automatic_status);
-        // return qr_automatic_switch_.automatic_status;
-        return 1;
+        if (get_qr_automatic_switch_flag) {
+            return qr_automatic_switch_.automatic_status;
+        }
+        return agv_config.operating_mode != "MANUAL";
     }
     else
     {
@@ -299,6 +313,28 @@ void CanDataListener::qr_automatic_switch_callback(const agv_interfaces::msg::Au
     last_qr_automatic_switch_time_ = std::chrono::steady_clock::now();
 }
 
+void CanDataListener::control_mode_callback(const autoware_vehicle_msgs::msg::ControlModeReport &msg){
+    std::lock_guard<std::mutex> lock(data_mutex_);
+
+    const bool first_msg = !has_control_mode_flag_;
+    const uint8_t prev_mode = control_mode_report_.mode;
+
+    get_control_mode_flag = true;
+    has_control_mode_flag_ = true;
+    control_mode_report_ = msg;
+    last_control_mode_time_ = std::chrono::steady_clock::now();
+
+    if (first_msg || prev_mode != msg.mode) {
+        const bool is_auto =
+            (msg.mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS);
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "收到 /vehicle/status/control_mode: mode=%u (%s)",
+            msg.mode,
+            is_auto ? "AUTOMATIC" : "MANUAL");
+    }
+}
+
 /*****************************************************************************************
 * @brief:      定时器回调函数，用于检测是否接受到数据或中间时刻连接中断
 * @param:      无
@@ -350,6 +386,16 @@ void CanDataListener::timer_callback(){
         if (time_diff_ms > 1000*10) {
             RCLCPP_WARN(node_->get_logger(), "超过1000*10ms未接收到qr_automatic_switch消息 (已过%ld毫秒)", time_diff_ms);
             get_qr_automatic_switch_flag = false;
+        }
+    }
+
+    // 检查底盘控制模式超时
+    if (get_control_mode_flag) {
+        auto diff = now - last_control_mode_time_;
+        auto time_diff_ms = std::chrono::duration_cast<std::chrono::milliseconds>(diff).count();
+        if (time_diff_ms > 1000*10) {
+            RCLCPP_WARN(node_->get_logger(), "超过1000*10ms未接收到/vehicle/status/control_mode消息 (已过%ld毫秒)", time_diff_ms);
+            get_control_mode_flag = false;
         }
     }
 }

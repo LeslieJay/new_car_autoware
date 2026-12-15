@@ -41,7 +41,7 @@
     pruning_unknown_pair_max_gap: 1.0     # [m] boundary-gap bound for disjoint unknown-unknown pairs
 
     # debug parameters
-    publish_processing_time: false
+    publish_processing_time: true
     publish_processing_time_detail: false
     publish_tentative_objects: false
     publish_debug_markers: false

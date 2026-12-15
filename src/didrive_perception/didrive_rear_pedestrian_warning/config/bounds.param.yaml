@@ -2,8 +2,16 @@
   ros__parameters:
     # 停车区 (Stop Zone) - 红色区域，最贴近车尾
     # 坐标顺序: [x1, y1, x2, y2, x3, y3, x4, y4] [左下, 左上, 右上, 右下] 的顺时针/逆时针闭合多边形
-    stop_zone_coords: [15, 1200,  217, 850,  1300, 850, 1300, 1200]
+    stop_zone_coords: [150, 1200,  300, 850,  1300, 850, 1300, 1200]
     # 减速/线束区 (Caution Zone) - 橙色区域，缓冲区
-    caution_zone_coords: [217, 850, 419, 500, 1300, 500, 1300, 850]
+    caution_zone_coords:  [300, 850, 419, 500, 1300, 500, 1300, 850]
     # 预警区 (Warning Zone) - 黄色区域，最远端
     warning_zone_coords: [419, 500, 664, 75, 1300, 75, 1300, 500]
+    # 输入/同步超时告警阈值（秒）
+    input_timeout_sec: 3.0
+    # 重复告警日志输出间隔（秒）
+    warn_interval_sec: 5.0
+    # 图像与检测框时间戳偏差告警阈值（秒）
+    sync_diff_warn_sec: 0.2
+    # 图像订阅是否使用 sensor_data (BestEffort) QoS，兼容 BestEffort 与 Reliable 相机源
+    use_sensor_qos_for_image: true

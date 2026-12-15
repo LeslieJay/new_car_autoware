@@ -769,6 +769,10 @@ void MapBasedPredictionNode::updateObjectData(TrackedObject & object)
   std::unique_ptr<ScopedTimeTrack> st_ptr;
   if (time_keeper_) st_ptr = std::make_unique<ScopedTimeTrack>(__func__, *time_keeper_);
 
+  if (object.kinematics.is_stationary) {
+    return;
+  }
+
   if (
     object.kinematics.orientation_availability ==
     autoware_perception_msgs::msg::TrackedObjectKinematics::AVAILABLE) {
@@ -1709,7 +1713,7 @@ std::optional<PredictedObject> MapBasedPredictionNode::getPredictionForVehicleOb
   const float min_sum_confidence_value = 1e-3;
   sum_confidence = std::max(sum_confidence, min_sum_confidence_value);
 
-  auto predicted_object = utils::convertToPredictedObject(transformed_object);
+  auto predicted_object = utils::convertToPredictedObject(object);
 
   for (auto & predicted_path : predicted_paths) {
     predicted_path.confidence = predicted_path.confidence / sum_confidence;

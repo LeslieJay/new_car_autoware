@@ -60,6 +60,29 @@ bool isUnknownObjectOverlapped(
   return precision > precision_threshold || recall > recall_threshold ||
          generalized_iou > generalized_iou_threshold;
 }
+
+// Allow a significantly larger vehicle bounding box from object0 (e.g. DNN) to override a
+// partial/under-segmented object1 (e.g. DBT) so initial box expansion is not trapped by DBT.
+bool shouldPreferLargerVehicleObject0(
+  const autoware_perception_msgs::msg::DetectedObject & object0,
+  const autoware_perception_msgs::msg::DetectedObject & object1)
+{
+  if (object0.shape.type != autoware_perception_msgs::msg::Shape::BOUNDING_BOX) {
+    return false;
+  }
+  const uint8_t label0 =
+    autoware::object_recognition_utils::getHighestProbLabel(object0.classification);
+  const bool is_vehicle =
+    (label0 == Label::CAR || label0 == Label::TRUCK || label0 == Label::BUS ||
+     label0 == Label::TRAILER);
+  if (!is_vehicle) {
+    return false;
+  }
+  constexpr double length_ratio_threshold = 1.2;
+  constexpr double min_length_diff = 1.0;
+  return object0.shape.dimensions.x > object1.shape.dimensions.x * length_ratio_threshold &&
+         object0.shape.dimensions.x - object1.shape.dimensions.x > min_length_diff;
+}
 }  // namespace
 
 namespace {
@@ -184,7 +207,7 @@ void ObjectAssociationMergerNode::objectsCallback(
     if (direct_assignment.find(object0_idx) !=
         direct_assignment.end()) {  // found and merge
       const auto& object1 = objects1.at(direct_assignment.at(object0_idx));
-      // Helper lambda: 保留胜出方几何姿态与形状，若胜出方缺少速度或协方差则从对方继承
+      // Helper lambda: keep the winning source's pose/shape, inheriting twist/cov if missing.
       auto merge_twist_and_cov = [](const auto & src_geom, const auto & src_motion) {
         auto out = src_geom;
         if (!out.kinematics.has_twist && src_motion.kinematics.has_twist) {
@@ -206,7 +229,11 @@ void ObjectAssociationMergerNode::objectsCallback(
           break;
         case PriorityMode::Object1:
           // output_msg.objects.push_back(object1);
-          output_msg.objects.push_back(merge_twist_and_cov(object1, object0));
+          if (shouldPreferLargerVehicleObject0(object0, object1)) {
+            output_msg.objects.push_back(merge_twist_and_cov(object0, object1));
+          } else {
+            output_msg.objects.push_back(merge_twist_and_cov(object1, object0));
+          }
           break;
         case PriorityMode::Confidence:
           if (object1.existence_probability <= object0.existence_probability)

@@ -28,6 +28,8 @@ public:
     ******************************************************************************************/
     bool get_flag_finish();
 
+    bool get_flag_cancelled() const;
+
     /*****************************************************************************************
     * @brief:      设置充电任务完成标志
     * @param:      flag 标志值
@@ -36,9 +38,13 @@ public:
     * @date:       2024-12-XX
     * @version:    V1.0
     ******************************************************************************************/
+    // 设置充电任务完成标志
     void set_flag_finish(bool flag);
-    
+
 private:
+    bool isCancelRequested() const;
+    bool waitForServiceInterruptible(int max_wait_seconds);
+    bool performStopCharge(bool allow_cancel_abort);
 
     std::shared_ptr<BatteryListener> battery_listener_;
     std::shared_ptr<InstantActionsListener> instant_action_listener;
@@ -66,5 +72,8 @@ private:
 
     // 充电任务完成标志
     bool flag_finish_;
+
+    // 充电任务是否被 cancelOrder 取消
+    bool flag_cancelled_;
 };
 # endif

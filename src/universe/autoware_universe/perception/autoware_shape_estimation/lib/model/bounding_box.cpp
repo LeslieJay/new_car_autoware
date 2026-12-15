@@ -161,27 +161,62 @@ bool BoundingBoxShapeModel::fitLShape(
   return true;
 }
 
+namespace
+{
+
+// Compute a robust edge bound tolerant of up to k small outer protrusions (e.g. truck side
+// mirrors <= 0.35 m), while keeping small clusters (n < 50) and sparse ends untouched.
+std::pair<float, float> calcRobustEdgeBounds(const std::vector<float> & values)
+{
+  const size_t n = values.size();
+  const size_t k = std::min<size_t>(3, n / 50);
+  if (k == 0) {
+    const auto [min_it, max_it] = std::minmax_element(values.begin(), values.end());
+    return {*min_it, *max_it};
+  }
+
+  constexpr float max_protrusion_gap = 0.35f;  // [m]
+  std::vector<float> buf = values;
+
+  std::nth_element(buf.begin(), buf.begin() + k, buf.end());
+  const float min_0 = *std::min_element(buf.begin(), buf.begin() + k);
+  const float min_k = buf[k];
+  const float robust_min = (min_k - min_0 <= max_protrusion_gap) ? min_k : min_0;
+
+  const size_t upper_idx = n - 1 - k;
+  std::nth_element(buf.begin(), buf.begin() + upper_idx, buf.end());
+  const float max_0 = *std::max_element(buf.begin() + upper_idx + 1, buf.end());
+  const float max_k = buf[upper_idx];
+  const float robust_max = (max_0 - max_k <= max_protrusion_gap) ? max_k : max_0;
+
+  return {robust_min, robust_max};
+}
+
+}  // namespace
+
 float BoundingBoxShapeModel::calcClosenessCriterion(
   const std::vector<float> & C_1, const std::vector<float> & C_2)
 {
   // Paper : Algo.4 Closeness Criterion
-  const float min_c_1 = *std::min_element(C_1.begin(), C_1.end());  // col.2, Algo.4
-  const float max_c_1 = *std::max_element(C_1.begin(), C_1.end());  // col.2, Algo.4
-  const float min_c_2 = *std::min_element(C_2.begin(), C_2.end());  // col.3, Algo.4
-  const float max_c_2 = *std::max_element(C_2.begin(), C_2.end());  // col.3, Algo.4
+  const auto [min_c_1, max_c_1] = calcRobustEdgeBounds(C_1);
+  const auto [min_c_2, max_c_2] = calcRobustEdgeBounds(C_2);
 
   std::vector<float> D_1;  // col.4, Algo.4
+  D_1.reserve(C_1.size());
   for (const auto & c_1_element : C_1) {
-    const float v = std::min(max_c_1 - c_1_element, c_1_element - min_c_1);
+    const float v =
+      std::max(0.0f, std::min(max_c_1 - c_1_element, c_1_element - min_c_1));
     D_1.push_back(v * v);
   }
 
   std::vector<float> D_2;  // col.5, Algo.4
+  D_2.reserve(C_2.size());
   for (const auto & c_2_element : C_2) {
-    const float v = std::min(max_c_2 - c_2_element, c_2_element - min_c_2);
+    const float v =
+      std::max(0.0f, std::min(max_c_2 - c_2_element, c_2_element - min_c_2));
     D_2.push_back(v * v);
   }
-  constexpr float d_min = 0.1 * 0.1;
+  constexpr float d_min = 0.04 * 0.04;
   constexpr float d_max = 0.4 * 0.4;
   float beta = 0;  // col.6, Algo.4
   for (size_t i = 0; i < D_1.size(); ++i) {
@@ -197,29 +232,44 @@ float BoundingBoxShapeModel::calcClosenessCriterion(
 float BoundingBoxShapeModel::optimize(
   const pcl::PointCloud<pcl::PointXYZ> & cluster, const float min_angle, const float max_angle)
 {
-  std::vector<std::pair<float /*theta*/, float /*q*/>> Q;
-  constexpr float angle_resolution = M_PI / 180.0;
-  for (float theta = min_angle; theta <= max_angle + epsilon; theta += angle_resolution) {
+  auto eval_closeness = [&](const float theta) {
     Eigen::Vector2f e_1;
     e_1 << std::cos(theta), std::sin(theta);  // col.3, Algo.2
     Eigen::Vector2f e_2;
     e_2 << -std::sin(theta), std::cos(theta);  // col.4, Algo.2
     std::vector<float> C_1;                    // col.5, Algo.2
     std::vector<float> C_2;                    // col.6, Algo.2
+    C_1.reserve(cluster.size());
+    C_2.reserve(cluster.size());
     for (const auto & point : cluster) {
       C_1.push_back(point.x * e_1.x() + point.y * e_1.y());
       C_2.push_back(point.x * e_2.x() + point.y * e_2.y());
     }
-    float q = calcClosenessCriterion(C_1, C_2);  // col.7, Algo.2
-    Q.push_back(std::make_pair(theta, q));       // col.8, Algo.2
+    return calcClosenessCriterion(C_1, C_2);  // col.7, Algo.2
+  };
+
+  constexpr float coarse_resolution = M_PI / 180.0;
+  float theta_star{min_angle};
+  float max_q = -1.0f;
+  for (float theta = min_angle; theta <= max_angle + epsilon; theta += coarse_resolution) {
+    const float q = eval_closeness(theta);
+    if (max_q < q) {
+      max_q = q;
+      theta_star = theta;
+    }
   }
 
-  float theta_star{0.0};  // col.10, Algo.2
-  float max_q = 0.0;
-  for (size_t i = 0; i < Q.size(); ++i) {
-    if (max_q < Q.at(i).second || i == 0) {
-      max_q = Q.at(i).second;
-      theta_star = Q.at(i).first;
+  // Refine sub-degree heading around the coarse optimum to eliminate +/-0.5 deg quantization.
+  if (max_angle > min_angle + epsilon) {
+    constexpr float fine_resolution = M_PI / 900.0;  // 0.2 deg
+    const float fine_min = std::max(min_angle, theta_star - coarse_resolution);
+    const float fine_max = std::min(max_angle, theta_star + coarse_resolution);
+    for (float theta = fine_min; theta <= fine_max + 1e-4f; theta += fine_resolution) {
+      const float q = eval_closeness(theta);
+      if (max_q < q) {
+        max_q = q;
+        theta_star = theta;
+      }
     }
   }
 

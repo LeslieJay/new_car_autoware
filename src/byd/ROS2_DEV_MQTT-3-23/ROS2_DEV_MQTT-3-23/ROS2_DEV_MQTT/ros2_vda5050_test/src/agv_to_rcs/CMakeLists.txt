@@ -27,6 +27,7 @@ find_package(ref_slam_interface REQUIRED)
 find_package(agv_interfaces REQUIRED)
 find_package(reverse_parking_planner REQUIRED)
 find_package(autoware_control_msgs REQUIRED)
+find_package(autoware_vehicle_msgs REQUIRED)
 
 
 include_directories(
@@ -167,6 +168,7 @@ ament_target_dependencies(
   "behaviortree_cpp"
   "autoware_system_msgs"
   "autoware_control_msgs"
+  "autoware_vehicle_msgs"
 )
 
 ament_target_dependencies(
@@ -199,6 +201,7 @@ ament_target_dependencies(
   "agv_interfaces"
   "nav2_msgs"
   "tf2_geometry_msgs"
+  "autoware_vehicle_msgs"
 )
 
 

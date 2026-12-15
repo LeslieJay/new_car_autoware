@@ -109,7 +109,7 @@
       covariance_estimation:
         # Covariance estimation type
         # 0=FIXED_VALUE, 1=LAPLACE_APPROXIMATION, 2=MULTI_NDT, 3=MULTI_NDT_SCORE
-        covariance_estimation_type: 0
+        covariance_estimation_type: 1
 
         # Offset arrangement in covariance estimation [m]
         # initial_pose_offset_model_x & initial_pose_offset_model_y must have the same number of elements.

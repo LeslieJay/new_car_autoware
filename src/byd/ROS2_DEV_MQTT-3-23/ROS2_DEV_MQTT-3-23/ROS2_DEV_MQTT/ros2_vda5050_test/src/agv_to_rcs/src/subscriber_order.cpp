@@ -166,18 +166,28 @@ void OrderListener::add_or_update_action_state(const ActionStates& action_state)
             break;
         }
     }
-    // 如果是充电类动作 (start_charge / stop_charge / CHARGE)，无论 action_id 是否一致，
-    // 均作为充电生命周期内的状态动作进行更新/替换，杜绝 RCS 重试导致动作列表无限累加膨胀
+    // 如果是充电类动作 (start_charge / stop_charge / CHARGE / charge)，无论 action_id 是否一致，
+    // 若订单中已存在 CHARGE 动作，则保留原 action_id 与 action_type("CHARGE")，仅更新其 action_status；
+    // 仅在无订单 CHARGE 动作（独立即时充电指令）时才替换为即时动作条目
     if (!found && (action_state.action_type == "start_charge" ||
                    action_state.action_type == "stop_charge" ||
-                   action_state.action_type == "CHARGE")) {
+                   action_state.action_type == "CHARGE" ||
+                   action_state.action_type == "charge")) {
         for (auto & act : msg_state.action_states) {
-            if (act.action_type == "start_charge" ||
-                act.action_type == "stop_charge" ||
-                act.action_type == "CHARGE") {
-                act = action_state;
+            if (act.action_type == "CHARGE" || act.action_type == "charge") {
+                act.action_status = action_state.action_status;
                 found = true;
                 break;
+            }
+        }
+        if (!found) {
+            for (auto & act : msg_state.action_states) {
+                if (act.action_type == "start_charge" ||
+                    act.action_type == "stop_charge") {
+                    act = action_state;
+                    found = true;
+                    break;
+                }
             }
         }
     }
@@ -190,12 +200,42 @@ void OrderListener::add_or_update_action_state(const ActionStates& action_state)
 void OrderListener::finish_charge_actions() {
     std::lock_guard<std::recursive_mutex> lock(data_mutex_);
     for (auto & act : msg_state.action_states) {
-        if (act.action_type == "start_charge" || act.action_type == "stop_charge" || act.action_type == "CHARGE") {
+        if (act.action_type == "start_charge" || act.action_type == "stop_charge" ||
+            act.action_type == "CHARGE" || act.action_type == "charge") {
             act.action_status = "FINISHED";
             RCLCPP_INFO(node_->get_logger(), "【动作完成】充电动作 (ID: %s, Type: %s) 状态转化为 FINISHED",
                         act.action_id.c_str(), act.action_type.c_str());
         }
     }
+}
+
+bool OrderListener::has_active_charge_action() {
+    std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    if (!get_order) {
+        return false;
+    }
+    for (const auto & act : msg_state.action_states) {
+        if ((act.action_type == "CHARGE" || act.action_type == "charge") &&
+            act.action_status != "FINISHED" &&
+            act.action_status != "FAILED") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OrderListener::update_charge_action_status(const std::string& to_status) {
+    std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    bool updated = false;
+    for (auto & act : msg_state.action_states) {
+        if (act.action_type == "CHARGE" || act.action_type == "charge") {
+            if (act.action_status != to_status) {
+                act.action_status = to_status;
+                updated = true;
+            }
+        }
+    }
+    return updated;
 }
 
 bool OrderListener::update_action_status(const std::string& from_status, const std::string& to_status) {

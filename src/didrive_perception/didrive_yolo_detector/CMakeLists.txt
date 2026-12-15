@@ -10,7 +10,6 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(cv_bridge REQUIRED)
 find_package(autoware_perception_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 # 显式寻找 CUDA 和 TensorRT 库
@@ -40,7 +39,6 @@ target_link_libraries(yolo_detector_node
 ament_target_dependencies(yolo_detector_node
   rclcpp
   sensor_msgs
-  cv_bridge
   image_transport
   autoware_perception_msgs
   tier4_perception_msgs

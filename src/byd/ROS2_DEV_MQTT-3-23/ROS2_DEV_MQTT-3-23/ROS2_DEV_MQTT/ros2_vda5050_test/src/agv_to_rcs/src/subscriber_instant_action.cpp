@@ -402,13 +402,24 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
             latched_charge_action_id_ = cur_action_id;
         }
 
-        // 初始化/更新当前动作状态为 RUNNING 并立即上报一次
+        // 若当前存在活跃订单的 CHARGE 动作，则由 AGVBatteryControl 统一串行调用底层充电服务，
+        // 避免并发双发 /battery_control 抢锁，同时保持原有 actionType="CHARGE" 与 actionStatus="CHARGE"
+        if (order_listener_ && order_listener_->has_active_charge_action()) {
+            RCLCPP_INFO(node_->get_logger(),
+                        "检测到活跃订单 CHARGE 动作，已锁存 start_charge，保持上报 CHARGE 状态并交由电池控制模块执行");
+            if (data_publish_) {
+                data_publish_->state_timer_callback();
+            }
+            break;
+        }
+
+        // 独立即时充电指令（无活跃 CHARGE 订单）：更新状态为 CHARGE 并立即上报一次
         ActionStates action_state;
         action_state.action_id = cur_action_id;
         action_state.action_type = cur_action_type;
         action_state.action_description = cur_action_desc;
         action_state.blocking_type = cur_blocking_type;
-        action_state.action_status = "RUNNING";
+        action_state.action_status = "CHARGE";
 
         if (order_listener_) {
             order_listener_->add_or_update_action_state(action_state);
@@ -452,8 +463,8 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
             }
 
             if (charge_success) {
-                // 开始充电成功，底盘进入充电模式，动作状态保持为 RUNNING，直到收到 stop_charge 才转化为 FINISHED
-                action_state.action_status = "RUNNING";
+                // 开始充电成功，底盘进入充电模式，动作状态保持为 CHARGE，直到收到 stop_charge 才转化为 FINISHED
+                action_state.action_status = "CHARGE";
                 if (order_listener_) {
                     order_listener_->add_or_update_action_state(action_state);
                 }
@@ -461,7 +472,7 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
                     data_publish_->set_force_charging_false(false);
                     data_publish_->state_timer_callback();
                 }
-                RCLCPP_INFO(node_->get_logger(), "✓ 开始充电成功，底盘处于充电模式，上报 state: actionStatus=RUNNING, charging=true");
+                RCLCPP_INFO(node_->get_logger(), "✓ 开始充电成功，底盘处于充电模式，上报 state: actionStatus=CHARGE, charging=true");
             } else {
                 action_state.action_status = "FAILED";
                 if (order_listener_) {
@@ -492,7 +503,15 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
             latched_charge_action_id_ = cur_action_id;
         }
 
-        // 初始化/更新当前动作状态为 RUNNING 并立即上报一次
+        // 若当前存在活跃订单的 CHARGE 动作，交由 AGVBatteryControl 统一执行停充与底盘退出确认，
+        // 避免并发双发 /battery_control，并在停充确认完成后上报 CHARGE(FINISHED)
+        if (order_listener_ && order_listener_->has_active_charge_action()) {
+            RCLCPP_INFO(node_->get_logger(),
+                        "检测到活跃订单 CHARGE 动作，已锁存 stop_charge，交由电池控制模块等待底盘退出充电并上报 CHARGE(FINISHED)");
+            break;
+        }
+
+        // 独立即时停止充电指令（无活跃 CHARGE 订单）
         ActionStates action_state;
         action_state.action_id = cur_action_id;
         action_state.action_type = cur_action_type;
@@ -514,7 +533,7 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
                 request_charging_client_ = std::make_shared<RequestChargingClient>(node_);
             }
             if (!request_charging_client_->connect_server(5, 1s)) {
-                RCLCPP_ERROR(node_->get_logger(), "连接 can_ws 充电服务端失败，无法停止充电!");
+                RCLCPP_ERROR(node_->get_logger(), "连接 can_ws 充电服务端失败，停止充电失败，上报 FAILED!");
                 action_state.action_status = "FAILED";
                 if (order_listener_) {
                     order_listener_->add_or_update_action_state(action_state);
@@ -528,26 +547,39 @@ void InstantActionsListener::instant_action_callback(const AGVInstantActions &ms
             auto future_and_id = request_charging_client_->send_request(0);
             // 服务端内部隔3秒重发，最多10次，预留40秒等待时间
             auto wait_status = future_and_id.future.wait_for(std::chrono::seconds(40));
+            bool stop_success = false;
             if (wait_status == std::future_status::ready) {
                 auto response = future_and_id.future.get();
                 RCLCPP_INFO(node_->get_logger(),
                             "收到 can_ws 充电服务端响应: battery_status=%d, charging_status=%d",
                             response->battery_status, response->charging_status);
+                stop_success = (response->battery_status == 0 && response->charging_status == 0);
             } else {
-                RCLCPP_WARN(node_->get_logger(), "等待 can_ws 充电服务端响应超时(40s)!");
+                RCLCPP_ERROR(node_->get_logger(), "等待 can_ws 充电服务端停止充电响应超时(40s)!");
             }
 
-            // 完成退出充电模式，将 state 中的 charging 设为 false，所有充电 actionStatus 转化为 FINISHED 并立即上报
-            action_state.action_status = "FINISHED";
-            if (order_listener_) {
-                order_listener_->add_or_update_action_state(action_state);
-                order_listener_->finish_charge_actions();
+            if (stop_success) {
+                // 完成退出充电模式，将 state 中的 charging 设为 false，动作状态转化为 FINISHED 并立即上报
+                action_state.action_status = "FINISHED";
+                if (order_listener_) {
+                    order_listener_->add_or_update_action_state(action_state);
+                    order_listener_->finish_charge_actions();
+                }
+                if (data_publish_) {
+                    data_publish_->set_force_charging_false(true);
+                    data_publish_->state_timer_callback();
+                }
+                RCLCPP_INFO(node_->get_logger(), "✓ 停止充电完成，上报 state: charging=false, actionStatus=FINISHED");
+            } else {
+                action_state.action_status = "FAILED";
+                if (order_listener_) {
+                    order_listener_->add_or_update_action_state(action_state);
+                }
+                if (data_publish_) {
+                    data_publish_->state_timer_callback();
+                }
+                RCLCPP_ERROR(node_->get_logger(), "✗ 停止充电失败或未确认退出充电模式，上报 state: actionStatus=FAILED");
             }
-            if (data_publish_) {
-                data_publish_->set_force_charging_false(true);
-                data_publish_->state_timer_callback();
-            }
-            RCLCPP_INFO(node_->get_logger(), "✓ 停止充电完成，上报 state: charging=false, actionStatus=FINISHED");
         }).detach();
 
         break;

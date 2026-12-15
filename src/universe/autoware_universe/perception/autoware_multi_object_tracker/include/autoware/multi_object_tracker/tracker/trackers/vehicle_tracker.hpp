@@ -50,6 +50,18 @@ private:
   // Accumulated heading-sign evidence from raw detection yaws.
   OrientationSignBelief sign_belief_;
 
+  // Stationary state with displacement-confirmed hysteresis for BigVehicle to prevent
+  // bounding-box extension or edge jitter from triggering false moving status.
+  bool is_stationary_state_{true};
+  int moving_confirmation_count_{0};
+  bool has_stationary_ref_{false};
+  double stationary_ref_fx_{0.0};
+  double stationary_ref_fy_{0.0};
+  double stationary_ref_rx_{0.0};
+  double stationary_ref_ry_{0.0};
+
+  void updateStationaryState(const rclcpp::Time & time);
+
   // Belief-driven 180° flip on the fused posterior: yaw votes decide the sign at low speed and
   // the instantaneous velocity sign decides above the par speed.
   void evaluateSignFlip(const rclcpp::Time & time);
@@ -67,6 +79,11 @@ private:
   // Relax the front/rear covariance asymmetry before an EKF pose update, scaled by
   // time_since_correction_.
   void applyAxleCovarianceBlend();
+
+  // Determine which longitudinal edge (FRONT / REAR / CENTER) of `measurement` (of `meas_length`)
+  // best matches the current predicted motion-model state of length `prev_length`.
+  BicycleMotionModel::LengthUpdateAnchor determineLengthAnchor(
+    const types::DynamicObject & measurement, double meas_length, double prev_length) const;
 
 public:
   VehicleTracker(
@@ -95,6 +112,7 @@ public:
   // for heading-sign consensus across their layers.
   double getYawState() const { return motion_model_.getYawState(); }
   double getVelocityState() const { return motion_model_.getStateElement(IDX::U); }
+  bool isStationaryState() const { return is_stationary_state_; }
   double signBeliefConfidence() const { return sign_belief_.confidence(); }
   void flipOrientationSign();
 
@@ -105,6 +123,9 @@ public:
   // Overridden because the committed shape also drives the motion-model length (and anchor).
   // mergeFootprintFrom() is handled by the base via getShapeModel().mergeFrom().
   void setObjectShape(const autoware_perception_msgs::msg::Shape & shape) override;
+  types::DynamicObject commitStableShape(
+    const types::DynamicObject & measurement,
+    const autoware_perception_msgs::msg::Shape & smoothed_shape) override;
 
   // Clusters (trust_extension=false) have unreliable bbox orientation — always use conditioned.
   UpdatePath selectUpdatePath(

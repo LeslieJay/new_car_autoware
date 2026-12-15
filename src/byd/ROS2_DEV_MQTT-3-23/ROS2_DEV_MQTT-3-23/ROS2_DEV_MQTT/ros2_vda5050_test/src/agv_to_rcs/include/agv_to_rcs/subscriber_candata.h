@@ -14,6 +14,7 @@
 # include "ref_slam_interface/msg/err_data.hpp"
 # include "ref_slam_interface/msg/hardware_data.hpp"
 # include "agv_interfaces/msg/automatic_switch.hpp"
+# include "autoware_vehicle_msgs/msg/control_mode_report.hpp"
 # include "agv_config.h"
 # include <mutex>
 # include <chrono>
@@ -65,6 +66,9 @@ public:
     // 二维码自动切换接收标识
     bool get_qr_automatic_switch_flag;
 
+    // 底盘控制模式话题接收标识 (/vehicle/status/control_mode)
+    bool get_control_mode_flag;
+
 private:
 
     std::shared_ptr<rclcpp::Node> node_;
@@ -84,6 +88,9 @@ private:
     // 二维码自动切换回调函数
     void qr_automatic_switch_callback(const agv_interfaces::msg::AutomaticSwitch &msg);
 
+    // 底盘控制模式回调函数 (/vehicle/status/control_mode)
+    void control_mode_callback(const autoware_vehicle_msgs::msg::ControlModeReport &msg);
+
     // 定时器回调函数
     void timer_callback();
 
@@ -92,6 +99,7 @@ private:
     rclcpp::Subscription<ref_slam_interface::msg::ErrData>::SharedPtr err_data_subscription_;
     rclcpp::Subscription<ref_slam_interface::msg::HardwareData>::SharedPtr hardware_data_subscription_;
     rclcpp::Subscription<agv_interfaces::msg::AutomaticSwitch>::SharedPtr qr_automatic_switch_subscription_;
+    rclcpp::Subscription<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr control_mode_subscription_;
     rclcpp::Subscription<vda5050_interfaces::msg::Error>::SharedPtr vcu_subscription_;
     // 定时器
     rclcpp::TimerBase::SharedPtr timer_;
@@ -101,6 +109,7 @@ private:
     std::chrono::time_point<std::chrono::steady_clock> last_err_data_time_;
     std::chrono::time_point<std::chrono::steady_clock> last_hardware_data_time_;
     std::chrono::time_point<std::chrono::steady_clock> last_qr_automatic_switch_time_;
+    std::chrono::time_point<std::chrono::steady_clock> last_control_mode_time_;
 
     // 数据存储（内部存储）
     ref_slam_interface::msg::IoData io_data_;
@@ -109,6 +118,10 @@ private:
 
     // 二维码数据
     agv_interfaces::msg::AutomaticSwitch qr_automatic_switch_;
+
+    // 底盘控制模式数据（来自can_ws发布的/vehicle/status/control_mode）
+    autoware_vehicle_msgs::msg::ControlModeReport control_mode_report_;
+    bool has_control_mode_flag_{false};
 
     unsigned int vcu_watch_dog_out_count;
 

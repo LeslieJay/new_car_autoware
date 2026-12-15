@@ -737,4 +737,140 @@ TEST(PedestrianAndBicycleTrackerSignFlip, PedestrianLayerFollowsBicycleSign)
   EXPECT_LT(deviation, M_PI_2);
 }
 
+// Alternating yaw measurements and transient shorter detections must not shrink tracked length
+// through Cartesian axle EKF chord-shortening or single-frame under-measurements.
+TEST(VehicleTrackerLengthPreservation, NoShrinkageUnderYawNoiseOrShorterMeasurement)
+{
+  types::InputChannel channel{};
+  channel.trust_extension = true;
+  channel.trust_orientation = true;
+
+  const rclcpp::Time start(0, 0, RCL_ROS_TIME);
+  auto seed = makeVehicleDetection(start, 0.0);
+  seed.shape.dimensions.x = 12.0;
+  seed.shape.dimensions.y = 2.8;
+  seed.shape.dimensions.z = 3.5;
+
+  VehicleTracker tracker(object_model::general_vehicle, start, seed);
+
+  rclcpp::Time time = start;
+  const double yaw_noise = 10.0 * M_PI / 180.0;
+  for (int i = 1; i <= 20; ++i) {
+    time = start + rclcpp::Duration::from_seconds(0.1 * i);
+    tracker.predict(time);
+    auto meas = makeVehicleDetection(time, (i % 2 == 0) ? yaw_noise : -yaw_noise);
+    meas.shape.dimensions.x = (i % 5 == 0) ? 9.0 : 12.0;
+    meas.shape.dimensions.y = 2.8;
+    meas.shape.dimensions.z = 3.5;
+    tracker.measure(meas, time, channel);
+
+    types::DynamicObject tracked;
+    ASSERT_TRUE(tracker.getTrackedObject(time, tracked));
+    EXPECT_GE(tracked.shape.dimensions.x, 12.0 - 1e-6);
+  }
+
+  // Larger detections must still be able to extend the tracked length.
+  time = time + rclcpp::Duration::from_seconds(0.1);
+  tracker.predict(time);
+  auto extended = makeVehicleDetection(time, 0.0);
+  extended.shape.dimensions.x = 15.0;
+  extended.shape.dimensions.y = 2.8;
+  extended.shape.dimensions.z = 3.5;
+  tracker.measure(extended, time, channel);
+
+  types::DynamicObject tracked_after_extend;
+  ASSERT_TRUE(tracker.getTrackedObject(time, tracked_after_extend));
+  EXPECT_GT(tracked_after_extend.shape.dimensions.x, 12.0);
+}
+
+// A stationary BigVehicle whose detected length grows backward (front edge fixed, rear extended)
+// through TRY_EXTENSION / UnstableShapeFilter must keep its front edge anchored and remain stationary.
+TEST(BigVehicleStationaryExtension, StationaryExtensionDoesNotTriggerFalseVelocity)
+{
+  types::InputChannel channel{};
+  channel.trust_extension = true;
+  channel.trust_orientation = true;
+
+  const rclcpp::Time start(0, 0, RCL_ROS_TIME);
+  auto seed = makeVehicleDetection(start, 0.0);
+  seed.classification = {{classes::Label::TRUCK, 1.0F}};
+  seed.pose.position.x = -241.7;
+  seed.shape.dimensions.x = 7.04;  // front edge at -238.18
+  seed.shape.dimensions.y = 2.64;
+  seed.shape.dimensions.z = 3.48;
+
+  VehicleTracker tracker(object_model::big_vehicle, start, seed);
+  rclcpp::Time time = start;
+
+  // Stabilize for a few frames at 7.05m
+  for (int i = 1; i <= 3; ++i) {
+    time = start + rclcpp::Duration::from_seconds(0.1 * i);
+    tracker.predict(time);
+    auto m = makeVehicleDetection(time, 0.0);
+    m.classification = seed.classification;
+    m.pose.position.x = -241.7;
+    m.shape.dimensions.x = 7.05;
+    m.shape.dimensions.y = 2.64;
+    m.shape.dimensions.z = 3.48;
+    tracker.updateWithMeasurement(m, time, channel, false);
+  }
+
+  // Sudden extension to 11.52m with front edge anchored around -238.75 (0.5m jitter) and no twist
+  for (int i = 4; i <= 20; ++i) {
+    time = start + rclcpp::Duration::from_seconds(0.1 * i);
+    tracker.predict(time);
+    auto m = makeVehicleDetection(time, 0.0);
+    m.classification = seed.classification;
+    m.pose.position.x = -244.51;  // front = -244.51 + 5.76 = -238.75
+    m.shape.dimensions.x = 11.52;
+    m.shape.dimensions.y = 2.85;
+    m.shape.dimensions.z = 3.5;
+    tracker.updateWithMeasurement(m, time, channel, i < 10);
+
+    types::DynamicObject pub;
+    ASSERT_TRUE(tracker.getTrackedObject(time, pub, true));
+    EXPECT_TRUE(pub.kinematics.is_stationary) << "at step " << i;
+    EXPECT_DOUBLE_EQ(pub.twist.linear.x, 0.0) << "at step " << i;
+    EXPECT_LT(std::abs(autoware_utils_math::normalize_radian(tf2::getYaw(pub.pose.orientation))), M_PI_2);
+  }
+}
+
+// A genuinely accelerating BigVehicle (without twist measurements) must exit stationary state.
+TEST(BigVehicleStationaryExtension, MovingBigVehicleExitsStationary)
+{
+  types::InputChannel channel{};
+  channel.trust_extension = true;
+  channel.trust_orientation = true;
+
+  const rclcpp::Time start(0, 0, RCL_ROS_TIME);
+  auto seed = makeVehicleDetection(start, 0.0);
+  seed.classification = {{classes::Label::TRUCK, 1.0F}};
+  seed.pose.position.x = 0.0;
+  seed.shape.dimensions.x = 12.0;
+  seed.shape.dimensions.y = 2.8;
+  seed.shape.dimensions.z = 3.5;
+
+  VehicleTracker tracker(object_model::big_vehicle, start, seed);
+  rclcpp::Time time = start;
+
+  // Accelerate at 1.5 m/s^2 for 2.5s
+  for (int i = 1; i <= 25; ++i) {
+    const double t = 0.1 * i;
+    time = start + rclcpp::Duration::from_seconds(t);
+    tracker.predict(time);
+    auto m = makeVehicleDetection(time, 0.0);
+    m.classification = seed.classification;
+    m.pose.position.x = 0.5 * 1.5 * t * t;
+    m.shape.dimensions.x = 12.0;
+    m.shape.dimensions.y = 2.8;
+    m.shape.dimensions.z = 3.5;
+    tracker.updateWithMeasurement(m, time, channel, false);
+  }
+
+  types::DynamicObject pub;
+  ASSERT_TRUE(tracker.getTrackedObject(time, pub, true));
+  EXPECT_FALSE(pub.kinematics.is_stationary);
+  EXPECT_GT(pub.twist.linear.x, 2.5);
+}
+
 }  // namespace autoware::multi_object_tracker

@@ -23,8 +23,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -126,6 +128,8 @@ HighPrecisionReverseNode::HighPrecisionReverseNode(const rclcpp::NodeOptions & o
   hazards_pub_ = create_publisher<autoware_vehicle_msgs::msg::HazardLightsCommand>(
     "~/output/hazard_lights_cmd", 1);
   debug_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/debug/tracking", 1);
+  status_pub_ =
+    create_publisher<std_msgs::msg::String>("~/debug/status", rclcpp::QoS(1).transient_local());
   state_pub_ =
     create_publisher<std_msgs::msg::UInt8>("~/output/state", rclcpp::QoS(1).transient_local());
 
@@ -176,6 +180,7 @@ void HighPrecisionReverseNode::onTimer()
   }
   if (state_ == State::TRACKING && handoff_phase_ != HandoffPhase::REVERSING) {
     publishStop(true);
+    publishObservability();
     return;
   }
   if (!odometryIsFresh()) {
@@ -183,6 +188,7 @@ void HighPrecisionReverseNode::onTimer()
       changeState(State::SAFETY_HOLD, "odometry timeout");
     }
     publishStop(true);
+    publishObservability();
     return;
   }
   if (state_ == State::GOAL_REACHED || state_ == State::ABORTED) {
@@ -200,6 +206,7 @@ void HighPrecisionReverseNode::onTimer()
       }
       controller_.resetLongitudinalControl();
       publishStop(true);
+      publishObservability();
       return;
     }
     if (state_ == State::SAFETY_HOLD) {
@@ -631,11 +638,40 @@ bool HighPrecisionReverseNode::plan(std::string & reason)
   auto path = generateReversePath();
   if (path.empty()) {
     reason = "no bounded-curvature reverse-only path";
+    plan_summary_ = "failed: " + reason;
     return false;
   }
   if (!controller_.setPath(std::move(path), &reason)) {
+    plan_summary_ = "failed: " + reason;
     return false;
   }
+
+  const double start_x = odometry_->pose.pose.position.x;
+  const double start_y = odometry_->pose.pose.position.y;
+  const double start_yaw = tf2::getYaw(odometry_->pose.pose.orientation);
+  const double goal_x = goal_.pose.position.x;
+  const double goal_y = goal_.pose.position.y;
+  const double goal_yaw = tf2::getYaw(goal_.pose.orientation);
+  const double dx = goal_x - start_x;
+  const double dy = goal_y - start_y;
+  const double c = std::cos(start_yaw);
+  const double s = std::sin(start_yaw);
+  const double dx_body = c * dx + s * dy;
+  const double dy_body = -s * dx + c * dy;
+  const double dyaw = normalizeAngle(goal_yaw - start_yaw);
+  double max_kappa = 0.0;
+  for (const auto & pt : controller_.path()) {
+    max_kappa = std::max(max_kappa, std::abs(pt.curvature));
+  }
+  char summary_buf[256];
+  std::snprintf(
+    summary_buf, sizeof(summary_buf),
+    "pts=%zu len=%.3fm max_kappa=%.3f/m rel_goal=(dx=%.3f, dy=%.3f, dyaw=%.3frad/%.1fdeg)",
+    controller_.path().size(), controller_.path().back().s, max_kappa,
+    dx_body, dy_body, dyaw, dyaw * 180.0 / M_PI);
+  plan_summary_ = summary_buf;
+  RCLCPP_INFO(get_logger(), "Planned reverse path: %s", plan_summary_.c_str());
+
   trajectory_ = makeTrajectory();
   trajectory_pub_->publish(trajectory_);
   settled_cycles_ = 0U;
@@ -745,6 +781,99 @@ void HighPrecisionReverseNode::publishObservability(const TrackingResult * resul
       result->steering_angle, result->target_speed};
     debug_pub_->publish(debug);
   }
+  publishStatus(result);
+}
+
+void HighPrecisionReverseNode::publishStatus(const TrackingResult * result)
+{
+  const auto stamp = now();
+  std::ostringstream oss;
+  oss.setf(std::ios::fixed);
+  oss.precision(3);
+
+  oss << "state=" << stateName(state_) << "(" << static_cast<unsigned>(state_) << ")"
+      << " reason=\"" << state_reason_ << "\""
+      << " handoff=" << handoffPhaseName(handoff_phase_)
+      << "(retry=" << handoff_retry_count_ << "/" << max_handoff_retries_ << ")";
+
+  if (!odometry_) {
+    oss << " | odom[~/input/odometry]=NO_MSG";
+  } else {
+    const double odom_age = (stamp - last_odometry_receipt_).seconds();
+    oss << " | odom[~/input/odometry]=" << (odom_age <= odometry_timeout_ ? "FRESH" : "TIMEOUT")
+        << "(age=" << odom_age << "s/" << odometry_timeout_ << "s"
+        << ", v=" << odometry_->twist.twist.linear.x << "m/s"
+        << ", yaw=" << tf2::getYaw(odometry_->pose.pose.orientation) << "rad)";
+  }
+
+  if (!has_rear_warning_) {
+    oss << " | rear[~/input/rear_warning_level]=NO_MSG";
+  } else {
+    const double rear_age = (stamp - last_rear_warning_receipt_).seconds();
+    oss << " | rear[~/input/rear_warning_level]="
+        << (rear_age <= rear_warning_timeout_ ? "FRESH" : "TIMEOUT")
+        << "(age=" << rear_age << "s/" << rear_warning_timeout_ << "s"
+        << ", level=" << static_cast<unsigned>(rear_warning_level_) << ")";
+  }
+
+  oss << " | plan=[" << plan_summary_ << "]";
+
+  if (result && result->valid) {
+    const auto & p = controller_.parameters();
+    oss << " | track[s=" << result->projected_s << "/"
+        << (result->projected_s + result->remaining_s) << "m"
+        << ", lat_err=" << result->lateral_error << "/" << p.max_lateral_error << "m"
+        << ", hdg_err=" << result->heading_error << "/" << p.max_heading_error << "rad"
+        << ", goal_dist=" << result->goal_distance << "m"
+        << ", steer=" << result->steering_angle << "rad"
+        << ", target_v=" << result->target_speed << "m/s]";
+  }
+
+  std_msgs::msg::String msg;
+  msg.data = oss.str();
+  status_pub_->publish(msg);
+}
+
+const char * HighPrecisionReverseNode::stateName(State state)
+{
+  switch (state) {
+    case State::IDLE: return "IDLE";
+    case State::TRACKING: return "TRACKING";
+    case State::SAFETY_HOLD: return "SAFETY_HOLD";
+    case State::GOAL_REACHED: return "GOAL_REACHED";
+    case State::ABORTED: return "ABORTED";
+  }
+  return "UNKNOWN";
+}
+
+const char * HighPrecisionReverseNode::handoffPhaseName(HandoffPhase phase)
+{
+  switch (phase) {
+    case HandoffPhase::NONE: return "NONE";
+    case HandoffPhase::PAUSE_FOR_REVERSE: return "PAUSE_FOR_REVERSE";
+    case HandoffPhase::WAIT_PAUSE_FOR_REVERSE: return "WAIT_PAUSE_FOR_REVERSE";
+    case HandoffPhase::CLEAR_FORWARD_ROUTE: return "CLEAR_FORWARD_ROUTE";
+    case HandoffPhase::WAIT_CLEAR_FORWARD_ROUTE: return "WAIT_CLEAR_FORWARD_ROUTE";
+    case HandoffPhase::CHANGE_TO_LOCAL: return "CHANGE_TO_LOCAL";
+    case HandoffPhase::WAIT_CHANGE_TO_LOCAL: return "WAIT_CHANGE_TO_LOCAL";
+    case HandoffPhase::ENABLE_CONTROL: return "ENABLE_CONTROL";
+    case HandoffPhase::WAIT_ENABLE_CONTROL: return "WAIT_ENABLE_CONTROL";
+    case HandoffPhase::ENGAGE: return "ENGAGE";
+    case HandoffPhase::WAIT_ENGAGE: return "WAIT_ENGAGE";
+    case HandoffPhase::UNPAUSE_REVERSE: return "UNPAUSE_REVERSE";
+    case HandoffPhase::WAIT_UNPAUSE_REVERSE: return "WAIT_UNPAUSE_REVERSE";
+    case HandoffPhase::REVERSING: return "REVERSING";
+    case HandoffPhase::PAUSE_FOR_AUTO: return "PAUSE_FOR_AUTO";
+    case HandoffPhase::WAIT_PAUSE_FOR_AUTO: return "WAIT_PAUSE_FOR_AUTO";
+    case HandoffPhase::CLEAR_FORWARD_ROUTE_BEFORE_AUTO: return "CLEAR_FORWARD_ROUTE_BEFORE_AUTO";
+    case HandoffPhase::WAIT_CLEAR_FORWARD_ROUTE_BEFORE_AUTO:
+      return "WAIT_CLEAR_FORWARD_ROUTE_BEFORE_AUTO";
+    case HandoffPhase::CHANGE_TO_AUTONOMOUS: return "CHANGE_TO_AUTONOMOUS";
+    case HandoffPhase::WAIT_CHANGE_TO_AUTONOMOUS: return "WAIT_CHANGE_TO_AUTONOMOUS";
+    case HandoffPhase::UNPAUSE_AUTO: return "UNPAUSE_AUTO";
+    case HandoffPhase::WAIT_UNPAUSE_AUTO: return "WAIT_UNPAUSE_AUTO";
+  }
+  return "UNKNOWN";
 }
 
 void HighPrecisionReverseNode::publishCommand(double steering, double acceleration, double speed)
@@ -793,15 +922,20 @@ void HighPrecisionReverseNode::publishStop(bool keep_reverse_gear)
 
 void HighPrecisionReverseNode::changeState(State state, const std::string & reason)
 {
+  const bool changed = (state_ != state) || (state_reason_ != reason);
   if (state_ != state) {
     RCLCPP_INFO(
-      get_logger(), "state %u -> %u: %s", static_cast<unsigned>(state_),
-      static_cast<unsigned>(state), reason.c_str());
+      get_logger(), "state %u (%s) -> %u (%s): %s", static_cast<unsigned>(state_),
+      stateName(state_), static_cast<unsigned>(state), stateName(state), reason.c_str());
   }
   state_ = state;
+  state_reason_ = reason;
   std_msgs::msg::UInt8 message;
   message.data = static_cast<std::uint8_t>(state_);
   state_pub_->publish(message);
+  if (changed) {
+    publishStatus();
+  }
 }
 
 bool HighPrecisionReverseNode::odometryIsFresh() const

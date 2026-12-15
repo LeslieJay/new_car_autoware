@@ -332,16 +332,18 @@ bool BicycleMotionModel::updateStateLength(
   double new_y2 = 0.0;
 
   if (anchor == LengthUpdateAnchor::FRONT) {
-    // Keep front wheel fixed, extend/contract from the rear
-    new_x2 = X_t(IDX::X2);
-    new_y2 = X_t(IDX::Y2);
+    // Keep front edge fixed, extend/contract from the rear
+    const double overhang_delta = (0.5 - motion_params_.lf_ratio) * (new_length - current_length);
+    new_x2 = X_t(IDX::X2) - overhang_delta * cos_yaw;
+    new_y2 = X_t(IDX::Y2) - overhang_delta * sin_yaw;
     new_x1 = new_x2 - new_wheelbase * cos_yaw;
     new_y1 = new_y2 - new_wheelbase * sin_yaw;
 
   } else if (anchor == LengthUpdateAnchor::REAR) {
-    // Keep rear wheel fixed, extend/contract from the front
-    new_x1 = X_t(IDX::X1);
-    new_y1 = X_t(IDX::Y1);
+    // Keep rear edge fixed, extend/contract from the front
+    const double overhang_delta = (0.5 - motion_params_.lr_ratio) * (new_length - current_length);
+    new_x1 = X_t(IDX::X1) + overhang_delta * cos_yaw;
+    new_y1 = X_t(IDX::Y1) + overhang_delta * sin_yaw;
     new_x2 = new_x1 + new_wheelbase * cos_yaw;
     new_y2 = new_y1 + new_wheelbase * sin_yaw;
 
@@ -468,6 +470,37 @@ bool BicycleMotionModel::adjustPosition(const double & delta_x, const double & d
   X_t(IDX::Y2) += delta_y;
   ekf_.init(X_t, P_t);
 
+  return true;
+}
+
+bool BicycleMotionModel::resetYawState(const double & yaw)
+{
+  if (!checkInitialized()) return false;
+
+  StateVec X_t;
+  StateMat P_t;
+  ekf_.getX(X_t);
+  ekf_.getP(P_t);
+
+  const double x_center =
+    (X_t(IDX::X1) * motion_params_.lf_ratio + X_t(IDX::X2) * motion_params_.lr_ratio) *
+    motion_params_.wheel_base_ratio_inv;
+  const double y_center =
+    (X_t(IDX::Y1) * motion_params_.lf_ratio + X_t(IDX::Y2) * motion_params_.lr_ratio) *
+    motion_params_.wheel_base_ratio_inv;
+  const double wheel_base =
+    std::hypot(X_t(IDX::X2) - X_t(IDX::X1), X_t(IDX::Y2) - X_t(IDX::Y1));
+  const double lr_wb = wheel_base * motion_params_.lr_ratio * motion_params_.wheel_base_ratio_inv;
+  const double lf_wb = wheel_base * motion_params_.lf_ratio * motion_params_.wheel_base_ratio_inv;
+  const double cos_yaw = std::cos(yaw);
+  const double sin_yaw = std::sin(yaw);
+
+  X_t(IDX::X1) = x_center - lr_wb * cos_yaw;
+  X_t(IDX::Y1) = y_center - lr_wb * sin_yaw;
+  X_t(IDX::X2) = x_center + lf_wb * cos_yaw;
+  X_t(IDX::Y2) = y_center + lf_wb * sin_yaw;
+
+  ekf_.init(X_t, P_t);
   return true;
 }
 

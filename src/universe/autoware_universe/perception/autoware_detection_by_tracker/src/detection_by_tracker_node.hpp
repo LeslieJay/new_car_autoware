@@ -77,22 +77,34 @@ private:
   void onObjects(
     const tier4_perception_msgs::msg::DetectedObjectsWithFeature::ConstSharedPtr input_msg);
 
-  void divideUnderSegmentedObjects(
-    const autoware_perception_msgs::msg::DetectedObjects & tracked_objects,
-    const tier4_perception_msgs::msg::DetectedObjectsWithFeature & in_cluster_objects,
-    autoware_perception_msgs::msg::DetectedObjects & out_no_found_tracked_objects,
-    tier4_perception_msgs::msg::DetectedObjectsWithFeature & out_objects);
-
   float optimizeUnderSegmentedObject(
     const autoware_perception_msgs::msg::DetectedObject & target_object,
     const sensor_msgs::msg::PointCloud2 & under_segmented_cluster,
+    const tf2::Quaternion & leveling_quat,
     tier4_perception_msgs::msg::DetectedObjectWithFeature & output);
 
   void mergeOverSegmentedObjects(
     const autoware_perception_msgs::msg::DetectedObjects & tracked_objects,
     const tier4_perception_msgs::msg::DetectedObjectsWithFeature & in_cluster_objects,
+    const tf2::Quaternion & leveling_quat,
     autoware_perception_msgs::msg::DetectedObjects & out_no_found_tracked_objects,
     tier4_perception_msgs::msg::DetectedObjectsWithFeature & out_objects);
+
+  void divideUnderSegmentedObjects(
+    const autoware_perception_msgs::msg::DetectedObjects & tracked_objects,
+    const tier4_perception_msgs::msg::DetectedObjectsWithFeature & in_cluster_objects,
+    const tf2::Quaternion & leveling_quat,
+    autoware_perception_msgs::msg::DetectedObjects & out_no_found_tracked_objects,
+    tier4_perception_msgs::msg::DetectedObjectsWithFeature & out_objects);
+
+  bool estimateShapeAndPoseLeveled(
+    const uint8_t label, const pcl::PointCloud<pcl::PointXYZ> & cluster,
+    const boost::optional<autoware::shape_estimation::ReferenceYawInfo> & ref_yaw_info,
+    const boost::optional<autoware::shape_estimation::ReferenceShapeSizeInfo> & ref_shape_size_info,
+    const boost::optional<geometry_msgs::msg::Pose> & ref_pose,
+    const tf2::Quaternion & leveling_quat,
+    autoware_perception_msgs::msg::Shape & shape_output,
+    geometry_msgs::msg::Pose & pose_output) const;
 };
 }  // namespace autoware::detection_by_tracker
 

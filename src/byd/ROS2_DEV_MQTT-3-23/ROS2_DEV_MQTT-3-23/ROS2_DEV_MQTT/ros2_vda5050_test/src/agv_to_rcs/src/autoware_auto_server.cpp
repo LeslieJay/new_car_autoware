@@ -58,8 +58,7 @@ public:
             "/planning/mission_planning/goal",
             10
         );
-
-        
+  
         reverse_parking_client_ = this->create_client<reverse_parking_planner::srv::SetGoalPose>(
             "/agv_high_precision_reverse_controller/set_goal_pose");
 

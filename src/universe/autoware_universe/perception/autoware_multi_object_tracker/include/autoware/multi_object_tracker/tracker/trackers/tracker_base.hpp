@@ -117,6 +117,17 @@ public:
   {
     getShapeModel().setShape(shape, getLatestMeasurementTime());
   }
+  // Commit a stabilized shape from UnstableShapeFilter and return the measurement aligned
+  // to the committed shape for the subsequent measure() call.
+  virtual types::DynamicObject commitStableShape(
+    const types::DynamicObject & measurement,
+    const autoware_perception_msgs::msg::Shape & smoothed_shape)
+  {
+    setObjectShape(smoothed_shape);
+    types::DynamicObject smoothed_object = measurement;
+    smoothed_object.shape = smoothed_shape;
+    return smoothed_object;
+  }
   virtual void mergeFootprintFrom(
     const geometry_msgs::msg::Polygon & footprint, const geometry_msgs::msg::Pose & src_pose,
     const geometry_msgs::msg::Pose & dst_pose)

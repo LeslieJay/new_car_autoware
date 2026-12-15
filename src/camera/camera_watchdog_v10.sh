@@ -27,6 +27,9 @@ else
     log "[ERROR] 未找到 /home/nvidia/autoware/install/setup.bash，请检查路径！"
     exit 1
 fi
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_LOCALHOST_ONLY=1
+export CYCLONEDDS_URI='<CycloneDDS><Domain><Discovery><MaxAutoParticipantIndex>100</MaxAutoParticipantIndex></Discovery></Domain></CycloneDDS>'
 
 # ==================== 1. 系统性能配置 ====================
 log "[INFO] 正在配置系统性能与限制..."

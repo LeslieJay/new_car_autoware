@@ -1,8 +1,10 @@
 /**:
   ros__parameters:
+    # 用于判断“Unknown 未知目标是否与已知目标重叠”的参数，主要用于合并检测结果时删除重复或误检的 Unknown 目标。
+    # 先计算 Unknown 目标与已知目标中心的二维距离。若距离超过该值，则直接认为没有重叠。
     distance_threshold_list:
       #UNKNOWN, CAR, TRUCK, BUS,  TRAILER, MOTORBIKE, BICYCLE,PEDESTRIAN
-      [9.0,     9.0, 9.0,   9.0,  9.0,     9.0,       9.0,    9.0]         #UNKNOWN
-
+      [9.0,     9.0, 14.0,   14.0,  14.0,     9.0,       9.0,    9.0]         #UNKNOWN
+    # GIoU 用于比较两个二维检测框的重叠程度，取值通常在 [-1, 1]：
     generalized_iou_threshold:
       [-0.1, -0.1, -0.1, -0.6,  -0.6, -0.1, -0.1, -0.1]

@@ -222,11 +222,9 @@ bool Tracker::updateWithMeasurement(
   } else if (path == UpdatePath::TRY_EXTENSION) {
     unstable_shape_filter_.processNoisyMeasurement(object);
     if (unstable_shape_filter_.isStable()) {
-      // Extension update: apply stabilized shape and update with smoothed measurement
+      // Extension update: apply stabilized shape and update with edge-aligned smoothed measurement
       const auto smoothed_shape = unstable_shape_filter_.getShape();
-      setObjectShape(smoothed_shape);
-      auto smoothed_object = object;
-      smoothed_object.shape = smoothed_shape;
+      const auto smoothed_object = commitStableShape(object, smoothed_shape);
       measure(smoothed_object, measurement_time, channel_info);
       trust_extension_ = smoothed_object.trust_extension;
       // A stabilized extension update counts as a trustworthy full-box measurement.

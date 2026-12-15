@@ -84,7 +84,7 @@ namespace can_driver
         //     "cmd_vel", 1, std::bind(&CanReceiver::keyboard_cmd_callback, this, _1));
 
 
-        node_->declare_parameter("speed_upper_bound", rclcpp::ParameterValue(1000));
+        node_->declare_parameter("speed_upper_bound", rclcpp::ParameterValue(2000));
         node_->get_parameter("speed_upper_bound", speed_upper_bound_);
 
         node_->declare_parameter("wheel_distance", 0.5);
@@ -552,6 +552,7 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
         auto total_current = -1;
 
         struct can_frame frame;
+        bool operate_mode_initialized = false;
         // 这里需要在canfd和can之间切换，数据结构不同
         // struct canfd_frame frame;
         RCLCPP_INFO(node_->get_logger(),
@@ -673,7 +674,11 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                 charger_fault_0x1a1_.store(charger_err, std::memory_order_relaxed);
             }
             // 0x181 检测上报小车实际速度和转向
-            if (frame.can_id == 0x181)
+            const bool is_std_0x181 =
+              !(frame.can_id & (CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_ERR_FLAG)) &&
+              ((frame.can_id & CAN_SFF_MASK) == 0x181) &&
+              (frame.can_dlc >= 5);
+            if (is_std_0x181)
             {
                 // 记录插销/挂钩当前状态
                 // 0x181 的 byte4 的 bit6=1 为起升到位，bit7=1 为下降到位
@@ -702,11 +707,16 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                 double heading_rate = (current_speed * tan(current_angle * M_PI / 180.0)) / kWheelbase;
                 this->pushRecord(frame, current_angle, current_speed);
                 // 一个字节有8个标志位，与操作只保留一个，具体含义完全由用户协定
-                int operate_mode = frame.data[4] & 0x01;
-                // RCLCPP_ERROR(node_->get_logger(), "%d", operate_mode);
-                
-                if (agv_info_.operate_mode != operate_mode){
-                    agv_info_.operate_mode = operate_mode;  // 车辆操作模式  1：自动  0：人工
+                const int operate_mode = frame.data[4] & 0x01; // 1：自动  0：人工(手动)
+                const int prev_operate_mode =
+                  agv_info_.operate_mode.exchange(operate_mode, std::memory_order_relaxed);
+                if (!operate_mode_initialized || prev_operate_mode != operate_mode) {
+                    operate_mode_initialized = true;
+                    RCLCPP_INFO(
+                        node_->get_logger(),
+                        "[0x181 操作模式] 当前车辆模式: %s (BYTE4.bit0=%d)",
+                        operate_mode == 1 ? "自动(AUTONOMOUS)" : "手动(MANUAL)",
+                        operate_mode);
                     // 切换模式时， 都要调用服务
                     // this->call_engage_service_async(operate_mode == 1);
                 }
@@ -714,7 +724,7 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                 // 自动模式下，时刻播报语音
                 // 不需要一个语音帧，就包含全部的语音功能，可以只包含一部分帧，其余部分为空，由其他语音帧包含值，或者把语音帧作为类变量，但是在哪push是个问题，必须是一直在调用的那个函数里，时刻push，其他函数只负责在调用的时候改写这个帧
                 // 把构造语音控制帧的push放在receiveTask里没问题，因为时刻都能收到总线的帧，语音帧也可以一直往总线发
-                if (agv_info_.operate_mode == 1){
+                if (operate_mode == 1){
                     voice_frame.can_id = 0x401;
                     // 标识数据帧的长度为8个字节
                     voice_frame.can_dlc = 8;
@@ -752,7 +762,9 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                 // 构建control_mode话题信息
                 autoware_vehicle_msgs::msg::ControlModeReport control_mode_info;
                 control_mode_info.stamp = node_->get_clock()->now();
-                control_mode_info.mode = agv_info_.operate_mode == 1 ? 1 : 4; 
+                control_mode_info.mode = (operate_mode == 1)
+                  ? autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS
+                  : autoware_vehicle_msgs::msg::ControlModeReport::MANUAL;
                 this->getControlModePub()->publish(control_mode_info);
                 
                 // RCLCPP_INFO(
@@ -1050,7 +1062,7 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
         // 检查服务是否可用（快速检查）
         if (!engage_client_->wait_for_service(std::chrono::milliseconds(100))) {
             RCLCPP_WARN(node_->get_logger(), "Engage服务暂时不可用");
-            agv_info_.operate_mode = engage ? 0 : 1;
+            agv_info_.operate_mode.store(engage ? 0 : 1, std::memory_order_relaxed);
             return;
         }
         
@@ -1080,12 +1092,12 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                 RCLCPP_INFO_STREAM(node_->get_logger(),
                     "Service /api/autoware/set/engage call failed with code: " << 
                     response->status.code << " message: " << response->status.message.c_str());
-                agv_info_.operate_mode = expected_engage ? 0 : 1;
+                agv_info_.operate_mode.store(expected_engage ? 0 : 1, std::memory_order_relaxed);
             }
         } catch (const std::exception& e) {
             RCLCPP_ERROR_STREAM(node_->get_logger(),
                 "Service /api/autoware/set/engage call exception: " << e.what());
-            agv_info_.operate_mode = expected_engage ? 0 : 1;
+            agv_info_.operate_mode.store(expected_engage ? 0 : 1, std::memory_order_relaxed);
         }
     }
 
@@ -1362,7 +1374,7 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
         }
 
         // 优先级 6: 空闲巡检（1 无人驾驶请注意）
-        if (agv_info_.operate_mode == 1) {
+        if (agv_info_.operate_mode.load(std::memory_order_relaxed) == 1) {
             const double patrol_elapsed = (now - last_patrol_voice_time_).seconds();
             if (patrol_elapsed >= 5.0) {
                 return 1;

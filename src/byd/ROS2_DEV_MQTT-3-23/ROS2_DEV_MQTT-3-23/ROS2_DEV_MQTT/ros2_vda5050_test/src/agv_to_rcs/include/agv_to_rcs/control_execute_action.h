@@ -115,6 +115,9 @@ private:
     bool loading_; // 为true时，表示小车当前正在装货
 
     mutable std::mutex loading_mutex_;  // 保护loading_的互斥锁
+
+    std::shared_ptr<OrderListener> order_listener_;
+    std::shared_ptr<AGVDataPublish> agv_data_publish_;
     
 };
 
@@ -211,6 +214,9 @@ private:
 
     bool loading_; // 为true时，表示小车当前正在装货
     mutable std::mutex loading_mutex_;  // 保护loading_的互斥锁
+
+    std::shared_ptr<OrderListener> order_listener_;
+    std::shared_ptr<AGVDataPublish> agv_data_publish_;
     
 };
 

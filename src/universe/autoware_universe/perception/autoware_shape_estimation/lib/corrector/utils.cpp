@@ -445,9 +445,9 @@ bool correctWithReferenceShapeAndPose(
   }
 
   double new_local_x = 0.0;
-  // 当点云聚类自身已经具有完整挂车车身（如长达18米以上且与目标长度一致）时，当前聚类的中心本身就是最真实完整的几何中心，
-  // 保持聚类拟合中心，避免因角点锚定单向拉偏；仅在点云被截断时使用角点锚定外扩。
-  if (orig_cluster_x > 18.0 && std::abs(length - orig_cluster_x) < 1.0) {
+  // 当点云聚类已基本覆盖完整大车车身（如聚类长 >15m 且覆盖参考车长 >=90%）时，
+  // 直接保持聚类拟合中心，避免最远角点在阈值附近来回切换或突变拉偏中心。
+  if (orig_cluster_x > 15.0 && orig_cluster_x >= 0.90 * length) {
     new_local_x = 0.0;
   } else {
     new_local_x = local_c1.x() - ex.x() * length * 0.5;

@@ -20,7 +20,8 @@ AGVBatteryControl::AGVBatteryControl(AGVBone agv_bone):
     instant_action_listener(agv_bone.agv_instant_action_listener),
     agv_data_publish_(agv_bone.agv_data_publish),
     node_(agv_bone.agv_all_nodes),
-    flag_finish_(false)
+    flag_finish_(false),
+    flag_cancelled_(false)
     {
     // 实例化充电相关请求（包含充电和放电）的客户端
     request_charging_client_ = std::make_shared<RequestChargingClient>(agv_bone.agv_all_nodes);
@@ -39,6 +40,10 @@ bool AGVBatteryControl::get_flag_finish(){
     return flag_finish_;
 }
 
+bool AGVBatteryControl::get_flag_cancelled() const {
+    return flag_cancelled_;
+}
+
 void AGVBatteryControl::set_flag_finish(bool flag){
     flag_finish_ = flag;
 }
@@ -50,20 +55,117 @@ void AGVBatteryControl::set_flag_finish(bool flag){
 * @date:       2024-11-12
 * @version:    V0.0
 ******************************************************************************************/
+bool AGVBatteryControl::isCancelRequested() const {
+    if (!instant_action_listener) {
+        return false;
+    }
+    auto interrupt_msg = instant_action_listener->get_interrupt_order_message();
+    return (interrupt_msg.action_type == "cancelOrder" && interrupt_msg.action_status == "WAITING");
+}
+
+bool AGVBatteryControl::waitForServiceInterruptible(int max_wait_seconds) {
+    if (!request_charging_client_) {
+        return false;
+    }
+    for (int s = 0; s < max_wait_seconds; ++s) {
+        if (isCancelRequested()) {
+            flag_cancelled_ = true;
+            return false;
+        }
+        if (request_charging_client_->connect_server(1, 1s)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AGVBatteryControl::performStopCharge(bool allow_cancel_abort) {
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "向 can_ws 充电服务端发送 stop_charge 请求 (charging=0)...");
+    if (!request_charging_client_ || !request_charging_client_->connect_server(5, 1s)) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "连接 can_ws 充电服务端失败，无法执行 stop_charge!");
+        return false;
+    }
+
+    auto cancel_future = request_charging_client_->send_request(stop_charge);
+    bool ready = false;
+    for (int i = 0; i < 400; ++i) {
+        if (cancel_future.future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
+            ready = true;
+            break;
+        }
+        if (allow_cancel_abort && isCancelRequested()) {
+            flag_cancelled_ = true;
+            return false;
+        }
+    }
+
+    if (!ready) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "等待充电服务端停止充电响应超时(40s)!");
+        return false;
+    }
+
+    auto res = cancel_future.future.get();
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"),
+                "充电服务端返回停止充电响应: battery_status=%d, charging_status=%d",
+                res->battery_status, res->charging_status);
+    if (res->battery_status != 0 || res->charging_status != 0) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "充电服务端反馈未能退出充电模式!");
+        return false;
+    }
+
+    // 确认 /battery 话题反馈已退出充电状态 (0x2A1 中 3 为充电)
+    if (battery_listener_) {
+        for (int i = 0; i < 30; ++i) {
+            battery_messages_ = battery_listener_->get_battery_messages();
+            if (battery_messages_.battery_status != 3) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (battery_messages_.battery_status == 3) {
+            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"),
+                         "电池状态依然反馈充电中 (battery_status=3)，未能确认退出充电!");
+            return false;
+        }
+    }
+
+    if (agv_data_publish_) {
+        agv_data_publish_->set_force_charging_false(true);
+    }
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"),
+                "底盘已确认退出充电模式 (battery_status=%d)!",
+                static_cast<int>(battery_messages_.battery_status));
+    return true;
+}
+
 bool AGVBatteryControl::control(){
     flag_finish_ = false;
+    flag_cancelled_ = false;
     RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "已经进入充电模块，等待10秒以确保底层导航驱动使能完全释放...");
     // 先等10秒，这是因为导航模块尽管已经完成导航，但仍会在几秒内发送0x404去设置驱动使能，这会导致充电使能被关闭，所以需要等它操作完再轮到我们
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000*10));
-    agv_data_publish_->state_timer_callback();
-    // 上报状态,等待调度系统发来instant_action = "start_charge"，随后才开始进行充电逻辑，在此之前，先老老实实等着
+    for (int i = 0; i < 100; ++i) {
+        if (instant_action_listener && instant_action_listener->has_stop_charge_latched()) {
+            instant_action_listener->clear_stop_charge_latched();
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "等待驱动释放期间收到 stop_charge 指令，执行停止充电确认!");
+            const bool stopped = performStopCharge(true);
+            flag_finish_ = true;
+            return stopped;
+        }
+        if (isCancelRequested()) {
+            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "等待驱动释放期间收到 cancelOrder 指令，退出充电模块!");
+            flag_cancelled_ = true;
+            flag_finish_ = true;
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (agv_data_publish_) {
+        agv_data_publish_->state_timer_callback();
+    }
+    // 等待调度系统发来 instant_action = "start_charge"，在此期间保持上报 CHARGE 状态
     int wait_time = 0;
     while(true){
-        // 更新instantAction消息的数据
-        instant_action_messages = instant_action_listener->get_instant_action_messages();
-        
-        // 检查是否收到 start_charge (包括锁存的单次消息以及当前消息类型)
-        if(instant_action_listener->has_start_charge_latched() || instant_action_messages.action_type == "start_charge"){
+        if(instant_action_listener && instant_action_listener->has_start_charge_latched()){
             instant_action_listener->clear_start_charge_latched();
             RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "成功捕获并消费 start_charge 动作指令!");
             if (agv_data_publish_) {
@@ -72,8 +174,17 @@ bool AGVBatteryControl::control(){
             break;
         }
 
-        if(instant_action_messages.action_type == "cancelOrder"){
+        if(instant_action_listener && instant_action_listener->has_stop_charge_latched()){
+            instant_action_listener->clear_stop_charge_latched();
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "等待 start_charge 期间收到 stop_charge 指令，执行停止充电确认!");
+            const bool stopped = performStopCharge(true);
+            flag_finish_ = true;
+            return stopped;
+        }
+
+        if(isCancelRequested()){
             RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "等待充电期间收到 cancelOrder 指令，退出充电模块!");
+            flag_cancelled_ = true;
             flag_finish_ = true;
             return false;
         }
@@ -82,160 +193,136 @@ bool AGVBatteryControl::control(){
         {
             RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "正在等待调度系统下发 start_charge 即时指令 (已等待 %d 秒)...", wait_time / 1000);
         }
-        // 休眠100ms
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         wait_time = wait_time + 100;
     }
 
     RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Instant action (start_charge) received in %d ms", wait_time);
 
-    // 1、首先判断是否连接上服务端 (每次等待2秒，最多重试10次，10次后还不行才认为服务端有问题)
-    bool flag = request_charging_client_->connect_server(10, 2s);
-
-    // 2、根据连接结果进行下一步
-    if(!flag){
-        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "尝试10次(共20秒)连接充电服务端失败，判定服务端不可用!");
-        flag_finish_ = true;  // 连接失败也标记为完成（失败）
+    // 1、连接 can_ws 充电服务端（支持等待期间响应 cancelOrder）
+    if(!waitForServiceInterruptible(10)){
+        if (!flag_cancelled_) {
+            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "尝试10秒连接充电服务端失败，判定服务端不可用!");
+        }
+        flag_finish_ = true;
         return false;
     }
 
-    // 3、发送充电请求并等待底盘切换至充电状态 (每次等待2秒，最多尝试10次，10次后还不行才认为服务端有问题)
-    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "首次发送充电请求(start_charge=1)...");
+    // 2、发送开始充电请求并等待底盘切换至充电状态（服务端内部最多重试10次*3s=30s）
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "发送充电请求(start_charge=1)，等待底盘进入充电状态...");
     auto future_and_requestid = request_charging_client_->send_request(start_charge);
-    if (future_and_requestid.future.wait_for(std::chrono::seconds(2)) == std::future_status::ready) {
-        auto result = future_and_requestid.future.get();
-        RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "收到服务端响应: battery_status = %d, charging_status = %d", 
-                    result->battery_status, result->charging_status);
-    } else {
-        RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "首次充电请求等待服务端响应超时(2s)");
-    }
-
-    // 等待底盘响应并切换到充电状态: 每次等待2秒，10次后还不行才认为服务端有问题
-    connect_times = 0;
-    const int max_charge_retries = 10;
-    while(true)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-        battery_messages_ = battery_listener_->get_battery_messages();
-        if(battery_messages_.battery_status == 1)
-        {
-            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "底盘已成功进入充电状态 (battery_status=1)!");
+    bool start_ready = false;
+    for (int i = 0; i < 400; ++i) {
+        if (future_and_requestid.future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
+            start_ready = true;
             break;
         }
+        if (isCancelRequested()) {
+            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "等待进入充电模式期间收到 cancelOrder，停止充电并退出!");
+            performStopCharge(false);
+            flag_cancelled_ = true;
+            flag_finish_ = true;
+            return false;
+        }
+        if (instant_action_listener && instant_action_listener->has_stop_charge_latched()) {
+            instant_action_listener->clear_stop_charge_latched();
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "等待进入充电模式期间收到 stop_charge，执行停止充电!");
+            const bool stopped = performStopCharge(false);
+            flag_finish_ = true;
+            return stopped;
+        }
+    }
 
-        connect_times++;
-        if(connect_times >= max_charge_retries)
-        {
-            RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), 
-                         "尝试10次(每次等待2秒，共20秒)后底盘仍未进入充电状态，判定服务端/底盘硬件存在问题!");
+    if (!start_ready) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "等待充电服务端 start_charge 响应超时(40s)!");
+        flag_finish_ = true;
+        return false;
+    }
+
+    auto result = future_and_requestid.future.get();
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "收到服务端响应: battery_status = %d, charging_status = %d",
+                result->battery_status, result->charging_status);
+    if (result->battery_status != 1 || result->charging_status != 1) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "底盘未能进入充电模式 (service 返回失败)!");
+        flag_finish_ = true;
+        return false;
+    }
+
+    // 确认 /battery 话题反馈已进入充电状态 (0x2A1: 3=充电; 兼容旧接口 1)
+    bool battery_entered = false;
+    if (battery_listener_) {
+        for (int i = 0; i < 50; ++i) {
+            if (isCancelRequested()) {
+                performStopCharge(false);
+                flag_cancelled_ = true;
+                flag_finish_ = true;
+                return false;
+            }
+            battery_messages_ = battery_listener_->get_battery_messages();
+            if (battery_messages_.battery_status == 3 || battery_messages_.battery_status == 1) {
+                battery_entered = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    } else {
+        battery_entered = true;
+    }
+
+    if (!battery_entered) {
+        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"),
+                     "服务返回成功但 /battery 状态未进入充电 (battery_status=%d)，判定启动充电失败!",
+                     static_cast<int>(battery_messages_.battery_status));
+        flag_finish_ = true;
+        return false;
+    }
+
+    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "底盘已成功进入充电状态 (battery_status=%d)!",
+                static_cast<int>(battery_messages_.battery_status));
+    if (agv_data_publish_) {
+        agv_data_publish_->state_timer_callback();
+    }
+
+    // 3、持续监测充电状态：等待充满自动断开、RCS 下发 stop_charge 或 cancelOrder
+    int log_counter = 0;
+    while(true){
+        if(battery_listener_) {
+            battery_messages_ = battery_listener_->get_battery_messages();
+        }
+        if (log_counter % 10 == 0) {
+            std::cout << "充电状态中获取的电池电量 ："<< battery_messages_.battery_level
+                      << "       电池状态：" << battery_messages_.battery_status << std::endl;
+        }
+        log_counter++;
+
+        if(isCancelRequested()){
+            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "充电期间收到 cancelOrder 指令，停止充电并退出...");
+            performStopCharge(false);
+            flag_cancelled_ = true;
             flag_finish_ = true;
             return false;
         }
 
-        RCLCPP_WARN(rclcpp::get_logger("rclcpp"), 
-                    "底盘尚未进入充电模式 (当前 battery_status=%d)，第 %d/10 次重试发送充电请求...", 
-                    static_cast<int>(battery_messages_.battery_status), connect_times);
-        auto retry_future = request_charging_client_->send_request(start_charge);
-        if (retry_future.future.wait_for(std::chrono::seconds(2)) == std::future_status::ready) {
-            auto res = retry_future.future.get();
-            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "重试响应: battery_status = %d, charging_status = %d",
-                        res->battery_status, res->charging_status);
-        } else {
-            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "重试请求等待服务端响应超时(2s)");
-        }
-    }
-
-
-    // 如果状态转化为充电状态，那么接下来有3种情况：1、充电完成自动断开 2、RCS命令断开 3、外部中断（待完善）
-    if(battery_messages_.battery_status == 1){
-        
-        // 已切换至充电模式，通知调度系统
-        agv_data_publish_->state_timer_callback();
-        
-        // 跳出条件，后续需要补充
-        while(true){
-            // 更新instantAction消息的数据
-            instant_action_messages = instant_action_listener->get_instant_action_messages();
-            
-            // 1、充电完成自动断开，检查state中的充电状态是否改变
-            // 通过读取state中的充放电状态判断是否自动断开充电，两个条件(1、充电模式改变 2、电池电量到达阈值)
-            if(battery_listener_) {
-                battery_messages_ = battery_listener_->get_battery_messages();
+        if(battery_messages_.battery_level >= 100 &&
+           battery_messages_.battery_status != 3 &&
+           battery_messages_.battery_status != 1){
+            RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "Battery fully charged and exited charging mode!");
+            if (agv_data_publish_) {
+                agv_data_publish_->set_force_charging_false(true);
             }
-            std::cout << "充电状态中获取的电池电量 ："<< battery_messages_.battery_level << "       电池状态：" << battery_messages_.battery_status<<std::endl;
-
-            // 检查是否有 cancelOrder
-            if(instant_action_messages.action_type == "cancelOrder"){
-                RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "充电期间收到 cancelOrder 指令，停止充电并退出...");
-                auto cancle_future_and_requestid = request_charging_client_->send_request(stop_charge);
-                cancle_future_and_requestid.future.wait_for(std::chrono::seconds(2));
-                flag_finish_ = true;
-                return false;
-            }
-
-            if(battery_messages_.battery_level == 100 && battery_messages_.battery_status == 0){
-
-                // 充电完成，自动断开充电
-                RCLCPP_ERROR(rclcpp::get_logger("rclcpp"),"Battery fully charged, automatically disconnected!");
-                flag_finish_ = true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1000*30)); // 等待30秒，等待epec就绪
-                return true;
-            }
-
-            // 2、RCS命令断开
-            // 读取instantAction消息或检查锁存，判断是否需要断开充电
-            if(instant_action_listener->has_stop_charge_latched() || instant_action_messages.action_type == "stop_charge"){
-                instant_action_listener->clear_stop_charge_latched();
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "收到停止充电指令，向 can_ws 充电服务端发送 stop_charge 请求...");
-                // 调用发送数据的函数，充电模式转换成放电模式 (向服务端发送 charging = 0)
-                auto cancle_future_and_requestid = request_charging_client_->send_request(stop_charge);
-                // 等待服务端响应（服务端内部做最多10次、每次3秒重发并等待退出充电模式，最长预留40秒）
-                if (cancle_future_and_requestid.future.wait_for(std::chrono::seconds(40)) == std::future_status::ready) {
-                    auto res = cancle_future_and_requestid.future.get();
-                    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "充电服务端返回停止充电响应: battery_status=%d, charging_status=%d",
-                                res->battery_status, res->charging_status);
-                } else {
-                    RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "等待充电服务端停止充电响应超时(40s)!");
-                }
-
-                if (battery_listener_) {
-                    battery_messages_ = battery_listener_->get_battery_messages();
-                }
-
-                // 底盘 0x2A1 中: 3为充电，非3为放电/空闲等退出充电状态
-                if (battery_messages_.battery_status != 3) {
-                    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "底盘已成功退出充电模式 (battery_status=%d)!", static_cast<int>(battery_messages_.battery_status));
-                    flag_finish_ = true;
-                    if (agv_data_publish_) {
-                        agv_data_publish_->set_force_charging_false(true);
-                        agv_data_publish_->state_timer_callback();
-                    }
-                    return true;
-                } else {
-                    RCLCPP_ERROR(node_->get_logger(), "未能退出充电模式 (底盘依然反馈 charging=3)!");
-                    flag_finish_ = true;
-                    return false;
-                }
-            }
-            // 休眠500ms
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            flag_finish_ = true;
+            return true;
         }
 
+        if(instant_action_listener && instant_action_listener->has_stop_charge_latched()){
+            instant_action_listener->clear_stop_charge_latched();
+            const bool stopped = performStopCharge(false);
+            flag_finish_ = true;
+            return stopped;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
-    // 其他未跳转至充电模式的情况，发送跳转命令未跳转，那么就是异常情况
-    else{
-        std::cout << "服务端回复的数据异常" << std::endl;
-
-        RCLCPP_ERROR(node_->get_logger(),"the data replied by the server is abnormal!");
-        flag_finish_ = true;  // 异常情况也标记为完成（失败）
-        return false;
-    }
-    
-    RCLCPP_INFO(rclcpp::get_logger("rclcpp"),"完成充电任务！");
-
-
-    return true;
-
 }
     
 

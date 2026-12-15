@@ -56,7 +56,7 @@ struct AGVInfo
     int drive_enable{0};
     int16_t speed_command{0};
     int16_t steer_command{0};
-    int operate_mode{0}; // 手动0/自动1
+    std::atomic<int> operate_mode{0}; // 手动0/自动1
 };
 
 struct BatteryInfo

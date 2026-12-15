@@ -60,6 +60,12 @@ public:
     // 将所有充电相关动作（start_charge, stop_charge, CHARGE）的状态转化为 FINISHED（线程安全）
     void finish_charge_actions();
 
+    // 判断当前是否有未完成的订单级 CHARGE 动作（线程安全）
+    bool has_active_charge_action();
+
+    // 仅更新订单级 CHARGE 动作的 action_status，保留原有 action_id 与 action_type（线程安全）
+    bool update_charge_action_status(const std::string& to_status);
+
     // 检查是否有挂钩动作（线程安全）
     bool has_hook_action();
 

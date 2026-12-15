@@ -270,7 +270,7 @@ void LaserRunningStateBehaviors::autoware_state_callback(const autoware_system_m
                         order_listener->update_action_status("", "FINISHED");
                     }
                     for (auto & act : order_messages_.msg_state.action_states) {
-                        if (act.action_status != "FINISHED") {
+                        if (act.action_status != "FINISHED" && act.action_status != "FAILED") {
                             act.action_status = "FINISHED";
                         }
                     }
@@ -356,6 +356,10 @@ NodeStatus LaserRunningStateBehaviors::tick()
             "新任务开始执行，检测到空闲态残留的历史打断指令 [ID: %s]，将其置为已完成，防止误取消新任务！",
             pending_interrupt.action_id.c_str());
         instant_action_listener->update_interrupt_order_message_status("FINISHED");
+    }
+    if (instant_action_listener) {
+        instant_action_listener->clear_start_charge_latched();
+        instant_action_listener->clear_stop_charge_latched();
     }
     // 主逻辑
     // 根据can传来的是否有货的消息，更新是否载货
@@ -961,12 +965,11 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                     if (agv_data_publish_) {
                         agv_data_publish_->state_timer_callback();
                     }
-                    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "【动作完成】挂钩动作已到位，action_status 变更为 FINISHED，last_node_id 更新为终点: %s 并上报",
+                    RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "【动作完成】动作已到位完成，action_status 变更为 FINISHED，last_node_id 更新为终点: %s 并上报",
                         order_messages_.msg_state.last_node_id.c_str());
-
-                    // 重置动作触发标志
-                    execute_action_->init_flag();
                 }
+                // 无论动作成功、失败或被取消，均重置动作触发标志
+                execute_action_->init_flag();
                 // ****************************************完整的执行运动流程**************************************
 
                 // 挂钩动作到位完成并上报后，如果此前暂缓了 cancelOrder，立即响应并执行取消
@@ -1032,7 +1035,7 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                         order_messages_.msg_state.last_node_sequence_id = order_messages_.msg_state.node_states.back().sequence_id;
                     }
                     for (auto & act : order_messages_.msg_state.action_states) {
-                        if (act.action_status != "FINISHED") {
+                        if (act.action_status != "FINISHED" && act.action_status != "FAILED") {
                             act.action_status = "FINISHED";
                         }
                     }
@@ -1043,7 +1046,6 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                     order_messages_.msg_state.last_node_id.c_str());
 
                 if (order_listener) {
-                    order_listener->update_action_status("", "FINISHED");
                     order_listener->set_msg_state(order_messages_.msg_state);
                 }
 
@@ -1188,7 +1190,7 @@ bool LaserRunningStateBehaviors::data_updates(){
         std::string previous_order_id = order_messages_.msg_state.order_id;
         for(size_t i = 0; i < order_messages_.msg_state.action_states.size(); i++) {
             const auto & st = order_messages_.msg_state.action_states[i].action_status;
-            if(st == "FINISHED" || st == "RUNNING") {
+            if(st == "FINISHED" || st == "RUNNING" || st == "CHARGE" || st == "FAILED") {
                 preserved_action_states[order_messages_.msg_state.action_states[i].action_id] = st;
                 std::cout << "🔄 记录当前订单动作状态(" << st << "): " << order_messages_.msg_state.action_states[i].action_id << std::endl;
             }
@@ -1571,7 +1573,11 @@ bool LaserRunningStateBehaviors::handle_cancel_order()
         // 4. 上报 FINISHED 状态给 RCS
         instant_action_listener->update_interrupt_order_message_status("FINISHED");
         interrupt_order_message_.action_status = "FINISHED";
-        order_messages_.msg_state.action_states.back().action_status = "FINISHED";
+        for (auto & act : order_messages_.msg_state.action_states) {
+            if (act.action_status != "FINISHED") {
+                act.action_status = "FINISHED";
+            }
+        }
         order_listener->set_msg_state(order_messages_.msg_state);
         agv_data_publish_->state_timer_callback();
 

@@ -10,7 +10,6 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
-find_package(cv_bridge REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(tier4_perception_msgs REQUIRED)
 find_package(autoware_perception_msgs REQUIRED)
@@ -29,7 +28,6 @@ target_include_directories(rear_pedestrian_warning_node PRIVATE
 # 4. 关键修正：传统的 C++ 库（如 rclcpp, cv_bridge, OpenCV）依然可以用这种方式链接
 target_link_libraries(rear_pedestrian_warning_node
   rclcpp::rclcpp
-  cv_bridge::cv_bridge
   message_filters::message_filters
   ${OpenCV_LIBS}
 )

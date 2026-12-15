@@ -68,6 +68,7 @@ def generate_launch_description():
              LaunchConfiguration('output_hazard_lights_cmd')),
             ('~/output/state', '/control/reverse/state'),
             ('~/debug/tracking', '/control/reverse/debug/tracking'),
+            ('~/debug/status', '/control/reverse/debug/status'),
         ],
     )
     return LaunchDescription(arguments + [node])

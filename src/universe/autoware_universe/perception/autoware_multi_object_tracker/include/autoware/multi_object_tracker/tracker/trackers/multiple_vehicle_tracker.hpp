@@ -71,6 +71,9 @@ public:
     const types::DynamicObject & measurement, const types::DynamicObject & prediction,
     const rclcpp::Time & measurement_time, const types::InputChannel & channel_info) override;
   void setObjectShape(const autoware_perception_msgs::msg::Shape & shape) override;
+  types::DynamicObject commitStableShape(
+    const types::DynamicObject & measurement,
+    const autoware_perception_msgs::msg::Shape & smoothed_shape) override;
   void mergeFootprintFrom(
     const geometry_msgs::msg::Polygon & footprint, const geometry_msgs::msg::Pose & src_pose,
     const geometry_msgs::msg::Pose & dst_pose) override;

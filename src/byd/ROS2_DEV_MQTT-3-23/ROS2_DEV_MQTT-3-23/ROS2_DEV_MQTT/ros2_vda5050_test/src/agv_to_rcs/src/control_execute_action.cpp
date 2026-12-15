@@ -8,6 +8,63 @@
 
 # include "control_execute_action.h"
 
+namespace {
+int executeChargeAction(
+    const std::shared_ptr<AGVBatteryControl>& battery_control,
+    const std::shared_ptr<OrderListener>& order_listener,
+    const std::shared_ptr<AGVDataPublish>& agv_data_publish,
+    OrderMessages& order_messages,
+    int point_index,
+    int action_index,
+    bool wait_before_charge)
+{
+    const std::string& action_type = order_messages.msg_state.action_states[action_index].action_type;
+    const std::string& action_id = order_messages.msg_state.action_states[action_index].action_id;
+
+    std::cout << "调度系统发布充电任务！" << std::endl;
+    order_messages.msg_state.action_states[action_index].action_status = "CHARGE";
+    if (order_listener) {
+        order_listener->update_charge_action_status("CHARGE");
+    }
+    if (agv_data_publish) {
+        agv_data_publish->state_timer_callback();
+    }
+
+    if (wait_before_charge) {
+        // 等待小车停稳后再切换充电模式
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000 * 15));
+    }
+
+    const bool charge_state = battery_control->control();
+
+    if (charge_state) {
+        std::cout << "执行完节点 " << order_messages.msg_state.node_states[point_index].node_id
+                  << "的动作 " << action_id << std::endl;
+        order_messages.msg_state.action_states[action_index].action_status = "FINISHED";
+        if (order_listener) {
+            order_listener->update_charge_action_status("FINISHED");
+        }
+        return action_index;
+    }
+    if (battery_control->get_flag_cancelled()) {
+        RCLCPP_INFO(rclcpp::get_logger("rclcpp"),
+                    "充电动作 [%s] (ID: %s) 被 cancelOrder 取消，交由取消流程结算为 FINISHED",
+                    action_type.c_str(), action_id.c_str());
+        return -1;
+    }
+
+    order_messages.msg_state.action_states[action_index].action_status = "FAILED";
+    if (order_listener) {
+        order_listener->update_charge_action_status("FAILED");
+    }
+    if (agv_data_publish) {
+        agv_data_publish->state_timer_callback();
+    }
+    std::cout << "AGV充电启动失败或异常终止！" << std::endl;
+    return -1;
+}
+}  // namespace
+
 /*****************************************************************************************
 * @brief:      类的构造函数   
 * @author:     刘鸿彬
@@ -16,7 +73,9 @@
 LaserExecuteAction::LaserExecuteAction(AGVBone agv_bone):
     loading_(false),
     flag_have_fork_action_(false),
-    flag_have_battery_action_(false)
+    flag_have_battery_action_(false),
+    order_listener_(agv_bone.agv_order_listener),
+    agv_data_publish_(agv_bone.agv_data_publish)
 {
     agv_fork_control = std::make_shared<LaserForkControl>(agv_bone);
     // 实例化电池控制客户端
@@ -176,36 +235,21 @@ int LaserExecuteAction::have_action(OrderMessages &order_messages,int point_inde
             }
             
         }
-        else if(action_type == "CHARGE"){
+        else if(action_type == "CHARGE" || action_type == "charge"){
             if(action_status == "FINISHED"){
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "动作 [CHARGE] (ID: %s) 已处于 FINISHED 状态，无需重复执行", action_id.c_str());
+                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "动作 [%s] (ID: %s) 已处于 FINISHED 状态，无需重复执行", action_type.c_str(), action_id.c_str());
                 continue;
             }
-
-            actionID = i;
 
             // 设置电池动作标志
             {
                 std::lock_guard<std::mutex> lock(flag_battery_action_mutex_);
                 flag_have_battery_action_ = true;
             }
-            
-            std::cout << "调度系统发布充电任务！" << std::endl;
-            order_messages.msg_state.action_states[i].action_status = "RUNNING";
 
-            bool charge_state = agv_battery_control->control();
-
-            if(charge_state){
-                // 结束充电
-                std::cout << "执行完节点 " <<order_messages.msg_state.node_states[point_index].node_id << "的动作 " << action_id << std::endl;
-                // 更新全局msg_state
-                order_messages.msg_state.action_states[i].action_status = "FINISHED";
-            }
-            else{
-                order_messages.msg_state.action_states[i].action_status = "FAILED";
-                std::cout << "AGV充电启动失败或异常终止！" << std::endl;
-                actionID = -1;
-            }
+            actionID = executeChargeAction(
+                agv_battery_control, order_listener_, agv_data_publish_,
+                order_messages, point_index, i, false);
 
         }
         else if(action_type == "WAIT") {
@@ -247,7 +291,9 @@ int LaserExecuteAction::have_action(OrderMessages &order_messages,int point_inde
 
 QRExecuteAction::QRExecuteAction(AGVBone agv_bone):loading_(false),
     flag_have_fork_action_(false),
-    flag_have_battery_action_(false)
+    flag_have_battery_action_(false),
+    order_listener_(agv_bone.agv_order_listener),
+    agv_data_publish_(agv_bone.agv_data_publish)
 {
 
     agv_fork_control = std::make_shared<QRForkControl>(agv_bone);
@@ -408,40 +454,21 @@ int QRExecuteAction::have_action(OrderMessages &order_messages,int point_index){
             }
             
         }
-        else if(action_type == "CHARGE"){
+        else if(action_type == "CHARGE" || action_type == "charge"){
             if(action_status == "FINISHED"){
-                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "动作 [CHARGE] (ID: %s) 已处于 FINISHED 状态，无需重复执行", action_id.c_str());
+                RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "动作 [%s] (ID: %s) 已处于 FINISHED 状态，无需重复执行", action_type.c_str(), action_id.c_str());
                 continue;
             }
-
-            actionID = i;
 
             // 设置电池动作标志
             {
                 std::lock_guard<std::mutex> lock(flag_battery_action_mutex_);
                 flag_have_battery_action_ = true;
             }
-            
-            std::cout << "调度系统发布充电任务！" << std::endl;
-            order_messages.msg_state.action_states[i].action_status = "RUNNING";
 
-            // 等待小车挺稳后在切换充电模式
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000*15));
-
-            bool charge_state = agv_battery_control->control();
-
-            if(charge_state){
-                // 结束充电
-                std::cout << "执行完节点 " <<order_messages.msg_state.node_states[point_index].node_id << "的动作 " << action_id << std::endl;
-                // 更新全局msg_state
-                order_messages.msg_state.action_states[i].action_status = "FINISHED";
-                
-            }
-            else{
-                order_messages.msg_state.action_states[i].action_status = "FAILED";
-                std::cout << "AGV充电启动失败或异常终止！" << std::endl;
-                actionID = -1;
-            }
+            actionID = executeChargeAction(
+                agv_battery_control, order_listener_, agv_data_publish_,
+                order_messages, point_index, i, true);
 
         }
         else if(action_type == "WAIT") {
