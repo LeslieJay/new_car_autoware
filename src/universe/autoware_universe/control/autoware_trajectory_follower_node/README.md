@@ -141,7 +141,7 @@ Giving the longitudinal controller information about steer convergence allows it
 #### Parameter
 
 - `ctrl_period`: control commands publishing period
-- `timeout_thr_sec`: duration in second after which input messages are discarded.
+- `timeout_thr_sec`: maximum age in seconds of the lateral/longitudinal output commands.
   - Each time the node receives lateral and longitudinal commands from each controller, it publishes an `Control` if the following two conditions are met.
     1. Both commands have been received.
     2. The last received commands are not older than defined by `timeout_thr_sec`.
@@ -156,3 +156,30 @@ Debug information are published by the lateral and longitudinal controller using
 A configuration file for [PlotJuggler](https://github.com/facontidavide/PlotJuggler) is provided in the `config` folder which, when loaded, allow to automatically subscribe and visualize information useful for debugging.
 
 In addition, the predicted MPC trajectory is published on topic `output/lateral/predicted_trajectory` and can be visualized in Rviz.
+
+## Dynamic input watchdog
+
+The controller checks trajectory, odometry, steering and acceleration reception age using a
+steady clock, and checks their message stamps against the ROS clock. A missing new message does
+not refresh reception time. Repeated old messages, zero/invalid stamps and stamps outside the
+allowed time window are rejected. A backwards ROS clock jump invalidates cached measurements;
+new dynamic samples are required. Operation mode is retained state and is not subject to the
+periodic-input deadline.
+
+Startup parameters (finite values required):
+
+- input_timeout_sec: maximum reception and message age in seconds, strictly positive (0.5).
+- input_future_tolerance_sec: permitted future stamp offset in seconds, nonnegative (0.1).
+- input_timeout_stop_acceleration: negative braking acceleration in m/s² (-1.5).
+
+Before the first valid controller output, incomplete inputs do not produce a command. After
+tracking has started, an invalid dynamic input produces fresh zero-speed commands with braking
+acceleration and the last valid steering angle held. Normal controllers are skipped while the
+watchdog is active; all required dynamic inputs must become valid before normal output resumes.
+The input_data_freshness diagnostic reports the invalid input. Vehicle command gate limits,
+emergency handling and downstream command-reception watchdogs remain in the command chain.
+The experimental control horizon is not published during an input fault.
+
+These defaults match this workspace's existing 0.5 s command-age budget and -1.5 m/s² stop
+convention. Vehicle-specific stopping-distance validation is still required; configuration
+and unit-test success do not establish vehicle braking performance.

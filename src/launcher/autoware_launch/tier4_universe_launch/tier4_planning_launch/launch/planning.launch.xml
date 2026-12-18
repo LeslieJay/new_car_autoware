@@ -17,6 +17,9 @@
   <!-- Input topic parameters -->
   <arg name="input_objects_topic_name"/>
   <arg name="input_pointcloud_topic_name"/>
+  <!-- Front collision warning -->
+  <arg name="enable_front_collision_warning" default="true"/>
+  <arg name="front_collision_warning_param_path" default="$(find-pkg-share autoware_front_collision_warning)/config/front_collision_warning.param.yaml"/>
 
   <group>
     <push-ros-namespace namespace="planning"/>
@@ -70,6 +73,17 @@
     <!-- mission remaining distance and time calculator -->
     <group if="$(var launch_remaining_distance_time_calculator)">
       <include file="$(find-pkg-share autoware_remaining_distance_time_calculator)/launch/remaining_distance_time_calculator.launch.xml"/>
+    </group>
+
+    <!-- front collision warning (stopped-ego passive collision warning) -->
+    <group if="$(var enable_front_collision_warning)">
+      <include file="$(find-pkg-share autoware_front_collision_warning)/launch/front_collision_warning.launch.xml">
+        <arg name="param_file" value="$(var front_collision_warning_param_path)"/>
+        <arg name="input_objects" value="/perception/object_recognition/tracking/objects"/>
+        <arg name="input_velocity" value="/vehicle/status/velocity_status"/>
+        <arg name="input_control_mode" value="/vehicle/status/control_mode"/>
+        <arg name="output_state" value="/perception/vehicel_distance_judge/state"/>
+      </include>
     </group>
   </group>
 </launch>

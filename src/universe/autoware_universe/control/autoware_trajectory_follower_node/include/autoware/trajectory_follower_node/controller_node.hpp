@@ -46,7 +46,10 @@
 #include <autoware_control_msgs/msg/detail/control_horizon__struct.hpp>
 #include <autoware_internal_debug_msgs/msg/float64_stamped.hpp>
 
+#include <array>
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,6 +81,13 @@ public:
 private:
   rclcpp::TimerBase::SharedPtr timer_control_;
   double timeout_thr_sec_;
+  double input_timeout_sec_;
+  double input_future_tolerance_sec_;
+  double input_timeout_stop_acceleration_;
+  std::array<std::optional<std::chrono::steady_clock::time_point>, 4> input_received_at_{};
+  std::optional<rclcpp::Time> previous_input_check_time_;
+  std::optional<autoware_control_msgs::msg::Control> last_valid_control_cmd_;
+  std::string input_data_error_{"waiting for initial inputs"};
   bool enable_control_cmd_horizon_pub_{false};
   boost::optional<LongitudinalOutput> longitudinal_output_{boost::none};
 
@@ -89,16 +99,20 @@ private:
   std::shared_ptr<trajectory_follower::LateralControllerBase> lateral_controller_;
 
   // Subscribers
-  autoware_utils::InterProcessPollingSubscriber<autoware_planning_msgs::msg::Trajectory>
+  autoware_utils::InterProcessPollingSubscriber<
+    autoware_planning_msgs::msg::Trajectory, autoware_utils::polling_policy::Newest>
     sub_ref_path_{this, "~/input/reference_trajectory"};
 
-  autoware_utils::InterProcessPollingSubscriber<nav_msgs::msg::Odometry> sub_odometry_{
-    this, "~/input/current_odometry"};
+  autoware_utils::InterProcessPollingSubscriber<
+    nav_msgs::msg::Odometry, autoware_utils::polling_policy::Newest>
+    sub_odometry_{this, "~/input/current_odometry"};
 
-  autoware_utils::InterProcessPollingSubscriber<autoware_vehicle_msgs::msg::SteeringReport>
+  autoware_utils::InterProcessPollingSubscriber<
+    autoware_vehicle_msgs::msg::SteeringReport, autoware_utils::polling_policy::Newest>
     sub_steering_{this, "~/input/current_steering"};
 
-  autoware_utils::InterProcessPollingSubscriber<geometry_msgs::msg::AccelWithCovarianceStamped>
+  autoware_utils::InterProcessPollingSubscriber<
+    geometry_msgs::msg::AccelWithCovarianceStamped, autoware_utils::polling_policy::Newest>
     sub_accel_{this, "~/input/current_accel"};
 
   autoware_utils::InterProcessPollingSubscriber<OperationModeState> sub_operation_mode_{
@@ -133,6 +147,7 @@ private:
   boost::optional<trajectory_follower::InputData> createInputData(rclcpp::Clock & clock);
   void callbackTimerControl();
   bool processData(rclcpp::Clock & clock);
+  void publishInputTimeoutStop();
   bool isTimeOut(const LongitudinalOutput & lon_out, const LateralOutput & lat_out);
   LateralControllerMode getLateralControllerMode(const std::string & algorithm_name) const;
   LongitudinalControllerMode getLongitudinalControllerMode(

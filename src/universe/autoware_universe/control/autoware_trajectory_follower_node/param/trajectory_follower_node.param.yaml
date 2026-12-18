@@ -2,3 +2,8 @@
   ros__parameters:
     ctrl_period: 0.03
     timeout_thr_sec: 0.5
+    # Dynamic input receive/header ages; operation mode remains retained state.
+    input_timeout_sec: 0.5
+    input_future_tolerance_sec: 0.1
+    # Same braking convention as stopped_acc; gate/vehicle constraints still apply.
+    input_timeout_stop_acceleration: -1.5

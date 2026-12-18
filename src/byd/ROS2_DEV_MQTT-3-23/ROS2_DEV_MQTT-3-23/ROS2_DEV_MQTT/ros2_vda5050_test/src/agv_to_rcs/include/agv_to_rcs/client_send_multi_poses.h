@@ -48,6 +48,8 @@ public:
 
     void cancel_action();
 
+    void mark_arrived_without_dispatch();
+
     // 导航是否完成，这个标志位初始化成false，防止初始化成true，每次tick的时候重新初始一遍出问题，有点混乱，他的功能可以完全被flag_driving取代
     bool flag_finish;
     bool flag_aborted;

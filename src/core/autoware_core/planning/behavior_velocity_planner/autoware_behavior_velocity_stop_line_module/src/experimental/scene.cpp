@@ -17,6 +17,7 @@
 #include <autoware/trajectory/utils/closest.hpp>
 #include <autoware/trajectory/utils/crossed.hpp>
 
+#include <cmath>
 #include <memory>
 #include <set>
 #include <utility>
@@ -84,7 +85,9 @@ bool StopLineModule::modifyPathVelocity(
 
   updateStateAndStoppedTime(
     clock_->now(), *stop_point - ego_s,
-    planner_data.isVehicleStopped(planner_param_.vehicle_stopped_duration_threshold));
+    isVehicleStopped(
+      planner_data, planner_param_.vehicle_stopped_duration_threshold,
+      planner_param_.vehicle_stopped_velocity_threshold));
 
   const auto stop_pose = path.compute(*stop_point).point.pose;
 
@@ -216,6 +219,30 @@ autoware::motion_utils::VirtualWalls StopLineModule::createVirtualWalls()
     virtual_walls.push_back(wall);
   }
   return virtual_walls;
+}
+
+bool StopLineModule::isVehicleStopped(
+  const PlannerData & planner_data, const double stop_duration,
+  const double stop_velocity_threshold)
+{
+  if (planner_data.velocity_buffer.empty()) {
+    return false;
+  }
+
+  const auto now = planner_data.clock_->now();
+  for (const auto & velocity : planner_data.velocity_buffer) {
+    if (std::abs(velocity.twist.linear.x) >= stop_velocity_threshold) {
+      return false;
+    }
+
+    const auto & s = velocity.header.stamp;
+    const auto time_diff = now >= s ? now - s : rclcpp::Duration(0, 0);
+    if (time_diff.seconds() >= stop_duration) {
+      break;
+    }
+  }
+
+  return true;
 }
 
 }  // namespace autoware::behavior_velocity_planner::experimental

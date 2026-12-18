@@ -5,17 +5,27 @@
 
     mode_handoff:
       retry_interval: 0.5
+      request_timeout: 2.0
       max_retries: 40
+      # 倒车结束/中止/取消退出 LOCAL 时默认落入 STOP 并解除 gate pause，防止上游残留旧正向轨迹引发误前移；
+      # 下一个正向任务下发新路由后再切入 AUTONOMOUS。
+      return_to_autonomous_after_stop: false
 
     vehicle:
-      # 必须用实车标定的前后轴中心距离替换。
-      wheel_base: 1.01
+      # 与 byd_vehicle_description/config/vehicle_info.param.yaml 对齐。
+      wheel_base: 1.008
 
     planning:
       turning_radius: 2.0
       path_resolution: 0.02
       min_path_length: 0.10
-      max_path_length: 15.0
+      max_path_length: 100.0
+      # 纯倒车 Dubins 路径安全门控，防止近距横偏时绕圈规划。
+      max_detour_ratio: 1.35
+      max_detour_margin: 0.80
+      max_extra_turn_rad: 0.70
+      max_total_turn_rad: 1.85
+      max_corridor_deviation: 1.50
 
     lateral:
       max_steering_angle: 1.0
@@ -25,16 +35,29 @@
       lateral_gain: 1.20
       heading_gain: 1.80
       softening_speed: 0.15
+      # 转向延迟前瞻前馈时间与曲率平滑窗口（半宽点数）。
+      steer_preview_time: 0.24
+      curvature_smoothing_window: 5
+      # 收到实际转角反馈时的起步原地对轮保护（超时自动降级允许起步，防高摩擦卡死）。
+      enable_startup_steer_align: true
+      startup_steer_align_tolerance: 0.08
+      startup_steer_align_timeout: 1.5
 
     longitudinal:
       # 高精度模式默认限速 0.35 m/s；标定前不要提高。
       max_reverse_speed: 0.35
       # 后方感知进入 CAUTION 时的倒车限速。
       caution_reverse_speed: 0.10
+      # 按 Autoware Longitudinal 规范与 BYD CAN/VEL 仿真器约定，倒车发布负速度。
+      use_signed_reverse_velocity: true
       min_creep_speed: 0.035
       comfortable_deceleration: 0.25
-      # 当前阶段先验收自动模式切换流程；后续精度标定时再收紧。
+      # 按反馈车速预留的制动响应距离时间系数；0.35 s 是待纵向动态验证的初始估计值。
+      braking_response_time: 0.35
+      # 平方根减速曲线的提前余量（用于提前降到蠕行速度，不再直接截停）。
       stop_margin: 0.060
+      # 终点最终截停阈值（严格小于 goal.distance_tolerance），用于平滑归零并补偿小滑行。
+      stop_trigger_distance: 0.005
       final_approach_distance: 0.60
       max_acceleration: 0.30
       max_deceleration: 0.50
@@ -43,15 +66,19 @@
       integral_limit: 0.50
 
     goal:
-      distance_tolerance: 0.120
-      yaw_tolerance: 0.050
+      distance_tolerance: 0.020
+      yaw_tolerance: 0.017453292519943295  # 1 degree
       stop_speed_tolerance: 0.025
       required_settled_cycles: 10
 
     safety:
       odometry_timeout: 0.20
+      steering_timeout: 0.50
       # 倒车期间超过该时长未收到后方预警消息时停车。
       rear_warning_timeout: 0.50
       max_lateral_error: 0.40
       max_heading_error: 0.60
       overshoot_tolerance: 0.200
+      # 倒车跟踪进度停滞保护（<= 0 关闭）。
+      max_stuck_time: -1.0
+      min_stuck_progress: -1.0

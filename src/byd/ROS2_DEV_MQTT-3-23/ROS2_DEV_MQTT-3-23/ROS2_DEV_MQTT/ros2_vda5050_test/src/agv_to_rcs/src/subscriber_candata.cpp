@@ -49,7 +49,7 @@ CanDataListener::CanDataListener(std::shared_ptr<rclcpp::Node> node):node_(node)
 
     // 创建底盘控制模式订阅者（订阅can_ws根据0x181报文发布的手动/自动模式话题）
     control_mode_subscription_ = node_->create_subscription<autoware_vehicle_msgs::msg::ControlModeReport>(
-        "/vehicle/status/control_mode", 10,
+        "/qaa/status/control_mode", 10,
         std::bind(&CanDataListener::control_mode_callback, this, std::placeholders::_1));
 
     // 创建定时器，用于检测数据接收超时
@@ -134,7 +134,7 @@ ref_slam_interface::msg::HardwareData CanDataListener::get_hardware_data(){
 bool CanDataListener::get_operation_mode(){
     // 尝试获取互斥锁,离开作用域时，会自动调用unlock()释放互斥锁
     std::lock_guard<std::mutex> lock(data_mutex_);
-    // 优先使用来自can_ws的/vehicle/status/control_mode话题（0x181 BYTE4 bit0）
+    // 优先使用来自can_ws的/qaa/status/control_mode话题（0x181 BYTE4 bit0）
     if (has_control_mode_flag_) {
         return control_mode_report_.mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS;
     }
@@ -329,7 +329,7 @@ void CanDataListener::control_mode_callback(const autoware_vehicle_msgs::msg::Co
             (msg.mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS);
         RCLCPP_INFO(
             node_->get_logger(),
-            "收到 /vehicle/status/control_mode: mode=%u (%s)",
+            "收到 /qaa/status/control_mode: mode=%u (%s)",
             msg.mode,
             is_auto ? "AUTOMATIC" : "MANUAL");
     }
@@ -394,7 +394,7 @@ void CanDataListener::timer_callback(){
         auto diff = now - last_control_mode_time_;
         auto time_diff_ms = std::chrono::duration_cast<std::chrono::milliseconds>(diff).count();
         if (time_diff_ms > 1000*10) {
-            RCLCPP_WARN(node_->get_logger(), "超过1000*10ms未接收到/vehicle/status/control_mode消息 (已过%ld毫秒)", time_diff_ms);
+            RCLCPP_WARN(node_->get_logger(), "超过1000*10ms未接收到/qaa/status/control_mode消息 (已过%ld毫秒)", time_diff_ms);
             get_control_mode_flag = false;
         }
     }

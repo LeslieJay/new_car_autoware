@@ -116,6 +116,12 @@ void LaserDriverControl::set_flag_finish(bool flag){
 
 }
 
+void LaserDriverControl::mark_arrived_without_dispatch(){
+    if (send_multi_pose_) {
+        send_multi_pose_->mark_arrived_without_dispatch();
+    }
+}
+
 /*****************************************************************************************
 * @brief:      获取单例实例（懒汉模式，线程安全）
 * @param:      无

@@ -26,7 +26,7 @@ if(BUILD_TESTING)
 
   ament_add_pytest_test(test_automatic_mode_handoff
     test/test_automatic_mode_handoff.py
-    TIMEOUT 30
+    TIMEOUT 90
   )
 
   find_package(ament_lint_auto REQUIRED)

@@ -41,7 +41,7 @@ namespace byd_vehicle_state
  *
  * 输入:
  *  - 前进 goal: /planning/mission_planning/goal
- *  - 倒车 goal: /planning/parking/goal（由 reverse_parking_planner 发布）
+ *  - 倒车 goal: /planning/parking/goal（由 agv_high_precision_reverse_controller 发布）
  *  - 定位: /localization/kinematic_state
  *  - 可选: /api/routing/state（前进到达的辅助信号）
  *  - /api/operation_mode/state（区分 WaitingForEngage / Driving）

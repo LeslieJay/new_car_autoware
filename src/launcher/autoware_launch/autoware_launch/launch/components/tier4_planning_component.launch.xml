@@ -7,6 +7,7 @@
   <arg name="is_simulation" default="false"/>
   <arg name="use_sim_time" default="false"/>
   <arg name="vehicle_model" default="sample_vehicle"/>
+  <arg name="enable_front_collision_warning" default="true"/>
 
   <!-- Input topic parameters for planning modules -->
   <arg name="planning_input_objects_topic_name" default="/perception/object_recognition/objects"/>
@@ -129,5 +130,9 @@
     <arg name="planning_validator_trajectory_checker_param_path" value="$(var common_config_path)/planning_validator/trajectory_checker.param.yaml"/>
     <arg name="planning_validator_intersection_collision_checker_param_path" value="$(var common_config_path)/planning_validator/intersection_collision_checker.param.yaml"/>
     <arg name="planning_validator_rear_collision_checker_param_path" value="$(var common_config_path)/planning_validator/rear_collision_checker.param.yaml"/>
+
+    <!-- front collision warning -->
+    <arg name="enable_front_collision_warning" value="$(var enable_front_collision_warning)"/>
+    <arg name="front_collision_warning_param_path" value="$(var common_config_path)/autoware_front_collision_warning/front_collision_warning.param.yaml"/>
   </include>
 </launch>

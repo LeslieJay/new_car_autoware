@@ -143,6 +143,18 @@ void LaserSendMultiPose::cancel_action() {
     }
 }
 
+void LaserSendMultiPose::mark_arrived_without_dispatch() {
+    if (current_goal_handle_) {
+        action_client_->async_cancel_goal(current_goal_handle_);
+        current_goal_handle_.reset();
+    }
+    flag_finish = true;
+    flag_aborted = false;
+    flag_canceled = false;
+    flag_driving = false;
+    counter = 0;
+}
+
 
 void LaserSendMultiPose::goal_response_callback(
     std::shared_ptr<rclcpp_action::ClientGoalHandle<AutowareAuto>> goal_handle)

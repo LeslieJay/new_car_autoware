@@ -57,6 +57,8 @@ public:
     double required_stop_duration_sec;          ///< Required stop duration at the stop line.
     double vehicle_stopped_duration_threshold;  ///< Duration threshold for determining if the
                                                 ///< vehicle is stopped.
+    double vehicle_stopped_velocity_threshold{1e-3};  ///< Velocity threshold [m/s] for determining
+                                                      ///< if the vehicle is stopped.
     double
       hold_stop_margin_distance;  ///< Distance threshold for transitioning to the STOPPED state
   };
@@ -110,6 +112,10 @@ public:
 
   void updateDebugData(
     DebugData * debug_data, const geometry_msgs::msg::Pose & stop_pose, const State & state) const;
+
+  static bool isVehicleStopped(
+    const PlannerData & planner_data, const double stop_duration,
+    const double stop_velocity_threshold);
 
   visualization_msgs::msg::MarkerArray createDebugMarkerArray() override
   {

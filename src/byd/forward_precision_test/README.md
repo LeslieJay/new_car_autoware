@@ -40,7 +40,7 @@ python3 src/byd/forward_precision_test/analyze_forward_endpoint_accuracy.py \
 ## 注意事项
 
 - **禁止**在正向前进精度测试中使用 `toggle_control_mode`（该服务切换 AUTO/EXTERNAL 控制来源，不是倒车模式）。
-- 倒车流程请使用 `setup_external_control_mode.sh` + `reverse_parking_planner`，与正向 Autoware 控制链路分开。
+- 倒车流程请使用 `agv_high_precision_reverse_controller`（模式交接由该节点管理），与正向 Autoware 控制链路分开。
 
 ## 固定终点规划的仿真与回放验收
 

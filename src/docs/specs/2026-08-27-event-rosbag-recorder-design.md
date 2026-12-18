@@ -291,6 +291,8 @@ mutation is outside the first version.
 
 ## Launch Integration
 
+> 历史设计记录：此处所述 `bringup.launch.py` 已移除；当前录包集成入口为 `parallel_bringup.launch.py`。
+
 Install a standalone launch file and add the recorder to `src/byd/launch/bringup.launch.py` behind
 these arguments:
 

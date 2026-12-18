@@ -60,6 +60,9 @@ public:
 
     void set_flag_finish(bool flag);
 
+    // 不向底层下发导航请求，直接标记当前目标已到达
+    void mark_arrived_without_dispatch();
+
     // 声明一个
     std::shared_ptr<LaserSendMultiPose> send_multi_pose_;
 

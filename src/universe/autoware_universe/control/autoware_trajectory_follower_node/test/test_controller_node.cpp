@@ -30,8 +30,13 @@
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
+#include <chrono>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 using Controller = autoware::motion::control::trajectory_follower_node::Controller;
@@ -588,5 +593,217 @@ TEST_F(FakeNodeFixture, longitudinal_check_steer_converged)
     ASSERT_TRUE(tester.received_control_command);
     // Keep stopped state when the lateral control is not converged.
     EXPECT_DOUBLE_EQ(tester.cmd_msg->longitudinal.velocity, 0.0f);
+  }
+}
+
+namespace
+{
+enum class InputFault { DROP, OLD_STAMP, FUTURE_STAMP, ZERO_STAMP };
+
+rclcpp::NodeOptions makeInputFreshnessOptions(const std::string & lateral_mode)
+{
+  auto options = makeNodeOptions();
+  options.append_parameter_override("lateral_controller_mode", lateral_mode);
+  options.append_parameter_override("input_timeout_sec", 0.2);
+  options.append_parameter_override("input_future_tolerance_sec", 0.05);
+  if (lateral_mode == "pure_pursuit") {
+    auto args = options.arguments();
+    const auto share =
+      ament_index_cpp::get_package_share_directory("autoware_trajectory_follower_node");
+    args.insert(args.end(), {"--params-file", share + "/param/lateral/pure_pursuit.param.yaml"});
+    options.arguments(args);
+  }
+  return options;
+}
+
+void verifyInputFreshness(
+  FakeNodeFixture * fixture, const std::string & lateral_mode, const int faulted_input,
+  const InputFault fault)
+{
+  ControllerTester tester(fixture, makeInputFreshnessOptions(lateral_mode));
+  ASSERT_EQ(
+    rcutils_logging_set_logger_level(
+      tester.node->get_logger().get_name(), RCUTILS_LOG_SEVERITY_WARN),
+    RCUTILS_RET_OK);
+  tester.publish_autonomous_operation_mode();
+  const auto publish_inputs = [&](bool inject_fault) {
+    const auto current = tester.node->now();
+    auto faulty_stamp = current;
+    if (fault == InputFault::OLD_STAMP) {
+      faulty_stamp = current - rclcpp::Duration::from_seconds(2.0);
+    } else if (fault == InputFault::FUTURE_STAMP) {
+      faulty_stamp = current + rclcpp::Duration::from_seconds(2.0);
+    } else if (fault == InputFault::ZERO_STAMP) {
+      faulty_stamp = rclcpp::Time(0, 0, current.get_clock_type());
+    }
+    const auto stamp = [&](int index) {
+      return inject_fault && index == faulted_input ? faulty_stamp : current;
+    };
+    const auto should_publish = [&](int index) {
+      return !inject_fault || index != faulted_input || fault != InputFault::DROP;
+    };
+    if (should_publish(0)) {
+      Trajectory msg;
+      msg.header.stamp = stamp(0);
+      msg.header.frame_id = "map";
+      for (int i = -1; i <= 50; ++i) {
+        auto point = make_traj_point(i, 0.0, i == 50 ? 0.0f : 1.0f);
+        point.pose.orientation.w = 1.0;
+        msg.points.push_back(point);
+      }
+      tester.traj_pub->publish(msg);
+    }
+    if (should_publish(1)) {
+      VehicleOdometry msg;
+      msg.header.stamp = stamp(1);
+      msg.header.frame_id = "map";
+      msg.pose.pose.orientation.w = 1.0;
+      msg.twist.twist.linear.x = 1.0;
+      tester.odom_pub->publish(msg);
+    }
+    if (should_publish(2)) {
+      SteeringReport msg;
+      msg.stamp = stamp(2);
+      tester.steer_pub->publish(msg);
+    }
+    if (should_publish(3)) {
+      AccelWithCovarianceStamped msg;
+      msg.header.stamp = stamp(3);
+      tester.accel_pub->publish(msg);
+    }
+  };
+  const auto pump = [&](double seconds, bool inject_fault) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (std::chrono::steady_clock::now() < end) {
+      publish_inputs(inject_fault);
+      rclcpp::spin_some(tester.node);
+      rclcpp::spin_some(fixture->get_fake_node());
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+
+  pump(0.45, false);
+  ASSERT_TRUE(tester.received_control_command);
+  ASSERT_GT(tester.cmd_msg->longitudinal.velocity, 0.0f);
+  const auto previous_stamp = rclcpp::Time(tester.cmd_msg->stamp);
+  tester.received_control_command = false;
+
+  pump(0.65, true);
+  ASSERT_TRUE(tester.received_control_command);
+  EXPECT_GT(rclcpp::Time(tester.cmd_msg->stamp), previous_stamp);
+  EXPECT_FLOAT_EQ(tester.cmd_msg->longitudinal.velocity, 0.0f);
+  EXPECT_LT(tester.cmd_msg->longitudinal.acceleration, 0.0f);
+  EXPECT_TRUE(std::isfinite(tester.cmd_msg->lateral.steering_tire_angle));
+
+  // Only the dynamic inputs are refreshed; the retained mode message must stay usable.
+  tester.received_control_command = false;
+  pump(0.45, false);
+  ASSERT_TRUE(tester.received_control_command);
+  EXPECT_GT(tester.cmd_msg->longitudinal.velocity, 0.0f);
+  EXPECT_LE(tester.cmd_msg->longitudinal.velocity, 2.0f);
+}
+}  // namespace
+
+TEST_F(FakeNodeFixture, input_freshness_dropout_trajectory)
+{
+  verifyInputFreshness(this, "pure_pursuit", 0, InputFault::DROP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_dropout_odometry)
+{
+  verifyInputFreshness(this, "pure_pursuit", 1, InputFault::DROP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_dropout_steering)
+{
+  verifyInputFreshness(this, "pure_pursuit", 2, InputFault::DROP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_dropout_acceleration)
+{
+  verifyInputFreshness(this, "pure_pursuit", 3, InputFault::DROP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_replayed_old_stamp_trajectory)
+{
+  verifyInputFreshness(this, "pure_pursuit", 0, InputFault::OLD_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_replayed_old_stamp_odometry)
+{
+  verifyInputFreshness(this, "pure_pursuit", 1, InputFault::OLD_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_replayed_old_stamp_steering)
+{
+  verifyInputFreshness(this, "pure_pursuit", 2, InputFault::OLD_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_replayed_old_stamp_acceleration)
+{
+  verifyInputFreshness(this, "pure_pursuit", 3, InputFault::OLD_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_future_stamp_trajectory)
+{
+  verifyInputFreshness(this, "pure_pursuit", 0, InputFault::FUTURE_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_future_stamp_odometry)
+{
+  verifyInputFreshness(this, "pure_pursuit", 1, InputFault::FUTURE_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_future_stamp_steering)
+{
+  verifyInputFreshness(this, "pure_pursuit", 2, InputFault::FUTURE_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_future_stamp_acceleration)
+{
+  verifyInputFreshness(this, "pure_pursuit", 3, InputFault::FUTURE_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_zero_stamp_trajectory)
+{
+  verifyInputFreshness(this, "pure_pursuit", 0, InputFault::ZERO_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_zero_stamp_odometry)
+{
+  verifyInputFreshness(this, "pure_pursuit", 1, InputFault::ZERO_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_zero_stamp_steering)
+{
+  verifyInputFreshness(this, "pure_pursuit", 2, InputFault::ZERO_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_zero_stamp_acceleration)
+{
+  verifyInputFreshness(this, "pure_pursuit", 3, InputFault::ZERO_STAMP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_mpc_dropout)
+{
+  verifyInputFreshness(this, "mpc", 1, InputFault::DROP);
+}
+
+TEST_F(FakeNodeFixture, input_freshness_invalid_parameters)
+{
+  for (const double value : {0.0, -1.0, std::numeric_limits<double>::infinity()}) {
+    auto options = makeInputFreshnessOptions("pure_pursuit");
+    options.append_parameter_override("input_timeout_sec", value);
+    EXPECT_THROW(std::make_shared<Controller>(options), std::invalid_argument);
+  }
+  for (const double value : {-1.0, std::numeric_limits<double>::infinity()}) {
+    auto options = makeInputFreshnessOptions("pure_pursuit");
+    options.append_parameter_override("input_future_tolerance_sec", value);
+    EXPECT_THROW(std::make_shared<Controller>(options), std::invalid_argument);
+  }
+  for (const double value : {0.0, 1.0, -std::numeric_limits<double>::infinity()}) {
+    auto options = makeInputFreshnessOptions("pure_pursuit");
+    options.append_parameter_override("input_timeout_stop_acceleration", value);
+    EXPECT_THROW(std::make_shared<Controller>(options), std::invalid_argument);
   }
 }

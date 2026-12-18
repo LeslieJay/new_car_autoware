@@ -74,8 +74,8 @@ class PedestrianSafetyLaunchTest(unittest.TestCase):
             '"map_path": LaunchConfiguration("map_path")', source
         )
 
-    def test_bringup_variants_gate_auto_engage_on_safety_ready(self):
-        for launch_name in ('bringup.launch.py', 'parallel_bringup.launch.py'):
+    def test_parallel_bringup_gates_auto_engage_on_safety_ready(self):
+        for launch_name in ('parallel_bringup.launch.py',):
             source = (ROOT / launch_name).read_text()
             self.assertIn('/byd/pedestrian_safety_stop/ready', source)
             self.assertIn('/control/vehicle_cmd_gate/set_stop', source)

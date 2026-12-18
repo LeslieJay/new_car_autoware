@@ -48,6 +48,7 @@ namespace can_driver
         steering_publisher_ = node_->create_publisher<autoware_vehicle_msgs::msg::SteeringReport>("/vehicle/status/steering_status", 10);
         velocity_publisher_ = node_->create_publisher<autoware_vehicle_msgs::msg::VelocityReport>("/vehicle/status/velocity_status", 10);
         control_mode_publisher_ = node_->create_publisher<autoware_vehicle_msgs::msg::ControlModeReport>("/vehicle/status/control_mode", 10);
+        qaa_control_mode_publisher_ = node_->create_publisher<autoware_vehicle_msgs::msg::ControlModeReport>("/qaa/status/control_mode", 10);
         gear_report_publisher_ = node_->create_publisher<autoware_vehicle_msgs::msg::GearReport>(
           "/vehicle/status/gear_status", 10);
         //rtk_NavSatFix_publisher_ = node_->create_publisher<sensor_msgs::msg::NavSatFix>("/sensing/gnss/rtk/nav_sat_fix", 10);
@@ -766,6 +767,7 @@ void CanReceiver::pushRecord(const can_frame &frame, double angle, double speed)
                   ? autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS
                   : autoware_vehicle_msgs::msg::ControlModeReport::MANUAL;
                 this->getControlModePub()->publish(control_mode_info);
+                this->getQaaControlModePub()->publish(control_mode_info);
                 
                 // RCLCPP_INFO(
                 //     node_->get_logger(),

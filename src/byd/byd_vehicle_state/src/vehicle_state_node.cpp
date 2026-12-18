@@ -61,7 +61,7 @@ VehicleStateNode::VehicleStateNode(const rclcpp::NodeOptions & options)
 
   // 前进 goal 发布端(rviz / autoware_auto_server)为 VOLATILE，必须匹配，否则收不到
   const auto forward_goal_qos = rclcpp::QoS(rclcpp::KeepLast(10)).reliable().durability_volatile();
-  // 倒车 goal 由 reverse_parking_planner 以 transient_local 发布
+  // 倒车 goal 由 agv_high_precision_reverse_controller 以 transient_local 发布
   const auto reverse_goal_qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable();
 
   forward_goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(

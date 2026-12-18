@@ -11,6 +11,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
 
 # 接口文件配置
 set(msg_files
@@ -27,6 +28,7 @@ set(msg_files
 )
 
 set(srv_files
+  "srv/SetGoalPose.srv"
   "srv/BatteryControl.srv"
   "srv/ScramSiginal.srv" #watch dog
 )
@@ -44,6 +46,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   DEPENDENCIES
   std_msgs
   action_msgs
+  geometry_msgs
 )
 
 # 安装配置
@@ -55,5 +58,6 @@ install(
 ament_export_dependencies(rosidl_default_runtime)
 ament_export_dependencies(std_msgs)
 ament_export_dependencies(action_msgs)
+ament_export_dependencies(geometry_msgs)
 
 ament_package()

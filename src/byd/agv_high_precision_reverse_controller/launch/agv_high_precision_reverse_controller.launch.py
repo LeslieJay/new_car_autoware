@@ -31,6 +31,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'input_odom', default_value='/localization/kinematic_state'),
         DeclareLaunchArgument(
+            'input_steering_status', default_value='/vehicle/status/steering_status'),
+        DeclareLaunchArgument(
+            'input_operation_mode_state', default_value='/api/operation_mode/state'),
+        DeclareLaunchArgument(
             'input_rear_warning_level', default_value='/control/rear_warning_level'),
         DeclareLaunchArgument(
             'output_trajectory',
@@ -55,6 +59,8 @@ def generate_launch_description():
         parameters=[LaunchConfiguration('config_file')],
         remappings=[
             ('~/input/odometry', LaunchConfiguration('input_odom')),
+            ('~/input/steering_status', LaunchConfiguration('input_steering_status')),
+            ('~/input/operation_mode_state', LaunchConfiguration('input_operation_mode_state')),
             ('~/input/rear_warning_level',
              LaunchConfiguration('input_rear_warning_level')),
             ('~/output/trajectory', LaunchConfiguration('output_trajectory')),

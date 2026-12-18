@@ -26,6 +26,7 @@
 #include <lanelet2_core/Forward.h>
 #include <lanelet2_core/primitives/Lanelet.h>
 
+#include <cmath>
 #include <cstdarg>
 #include <memory>
 #include <optional>
@@ -100,7 +101,9 @@ bool StopLineModule::modifyPathVelocity(PathWithLaneId * path)
 
   updateStateAndStoppedTime(
     &state_, &stopped_time_, clock_->now(), *stop_point - ego_s,
-    planner_data_->isVehicleStopped(planner_param_.vehicle_stopped_duration_threshold));
+    isVehicleStopped(
+      *planner_data_, planner_param_.vehicle_stopped_duration_threshold,
+      planner_param_.vehicle_stopped_velocity_threshold));
 
   geometry_msgs::msg::Pose stop_pose = trajectory->compute(*stop_point).point.pose;
 
@@ -216,6 +219,30 @@ void StopLineModule::updateDebugData(
   if (state == State::START) {
     debug_data->stop_pose = std::nullopt;
   }
+}
+
+bool StopLineModule::isVehicleStopped(
+  const PlannerData & planner_data, const double stop_duration,
+  const double stop_velocity_threshold)
+{
+  if (planner_data.velocity_buffer.empty()) {
+    return false;
+  }
+
+  const auto now = planner_data.clock_->now();
+  for (const auto & velocity : planner_data.velocity_buffer) {
+    if (std::abs(velocity.twist.linear.x) >= stop_velocity_threshold) {
+      return false;
+    }
+
+    const auto & s = velocity.header.stamp;
+    const auto time_diff = now >= s ? now - s : rclcpp::Duration(0, 0);
+    if (time_diff.seconds() >= stop_duration) {
+      break;
+    }
+  }
+
+  return true;
 }
 
 }  // namespace autoware::behavior_velocity_planner

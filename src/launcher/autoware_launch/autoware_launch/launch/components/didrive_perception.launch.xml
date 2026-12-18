@@ -15,6 +15,8 @@
   <arg name="input_vector_map" default="/map/vector_map" description="vector map topic"/>
   <arg name="use_object_class_remapper" default="true" description="enable object classification remapping to UNKNOWN, CAR, PEDESTRIAN"/>
   <arg name="enable_pointcloud_box_clamper" default="false" description="enable point cloud bounding box clamping for oversized vehicles"/>
+  <arg name="enable_yolo_detector" default="true" description="enable didrive_yolo_detector module"/>
+  <arg name="enable_rear_pedestrian_warning" default="true" description="enable didrive_rear_pedestrian_warning module"/>
   
   <!--   
   启动相机ros节点 
@@ -239,6 +241,27 @@
             <arg name="input/pointcloud" value="$(var pointcloud)"/>
             <arg name="input/rule_objects" value="/perception/object_recognition/detection/lidar_rule/objects"/>
             <arg name="output/object" value="/perception/object_recognition/detection/objects"/>
+          </include>
+        </group>
+
+        <!-- yolo detector -->
+        <group if="$(var enable_yolo_detector)">
+          <include file="$(find-pkg-share didrive_yolo_detector)/launch/yolo26_detector.launch.xml">
+            <arg name="param_path" value="$(find-pkg-share didrive_yolo_detector)/config/yolo26_detector.param.yaml"/>
+            <arg name="input_image" value="/camera3/image_raw"/>
+            <arg name="output_objects" value="/perception/object_recognition/detection/rois0"/>
+            <arg name="output_image" value="/perception/object_recognition/detection/debug_image"/>
+          </include>
+        </group>
+
+        <!-- rear pedestrian warning -->
+        <group if="$(var enable_rear_pedestrian_warning)">
+          <include file="$(find-pkg-share didrive_rear_pedestrian_warning)/launch/rear_pedestrian_warning.launch.xml">
+            <arg name="input_image_topic" value="/camera3/image_raw"/>
+            <arg name="input_rois_topic" value="/perception/object_recognition/detection/rois0"/>
+            <arg name="output_warning_topic" value="/control/rear_warning_level"/>
+            <arg name="output_debug_image_topic" value="/perception/rear_pedestrian_warning/debug_image"/>
+            <arg name="param_file" value="$(find-pkg-share didrive_rear_pedestrian_warning)/config/bounds.param.yaml"/>
           </include>
         </group>
       </group>

@@ -1,0 +1,26 @@
+/**:
+  ros__parameters:
+    base_frame: base_link
+    stopped_speed_threshold: 0.1
+    ego_stop_hold_time: 0.5
+    max_longitudinal_gap: 8.0
+    critical_longitudinal_gap: 1.5
+    warning_longitudinal_gap: 3.0
+    min_closing_speed: 0.2
+    max_ttc: 3.0
+    warning_max_ttc: 4.5
+    front_margin: 0.0
+    lateral_margin: 0.5
+    prediction_time_step: 0.1
+    critical_corridor_check_horizon: 0.5
+    on_time_buffer: 0.3
+    off_time_buffer: 0.5
+    input_timeout: 0.5
+    max_message_delay: 1.0
+    tf_timeout: 0.05
+    warning_publish_rate: 5.0
+    normal_publish_rate: 0.0
+    enable_warning_level: false
+    publish_debug_markers: true
+    min_classification_probability: 0.3
+    target_classes: ["CAR", "TRUCK", "BUS", "TRAILER", "UNKNOWN"]

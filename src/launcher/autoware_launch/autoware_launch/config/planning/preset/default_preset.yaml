@@ -63,7 +63,7 @@ launch:
       default: "false"
   - arg:
       name: launch_intersection_module
-      default: "false"
+      default: "true"
   - arg:
       name: launch_roundabout_module
       default: "false"
@@ -84,7 +84,7 @@ launch:
       default: "false"
   - arg:
       name: launch_stop_line_module
-      default: "false"
+      default: "true"
   - arg:
       name: launch_occlusion_spot_module
       default: "false"

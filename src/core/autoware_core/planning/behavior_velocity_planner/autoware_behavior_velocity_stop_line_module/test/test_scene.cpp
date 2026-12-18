@@ -166,3 +166,23 @@ TEST_F(StopLineModuleTest, TestUpdateStateAndStoppedTime)
   EXPECT_EQ(state, StopLineModule::State::START);
   EXPECT_FALSE(stopped_time.has_value());
 }
+
+TEST_F(StopLineModuleTest, TestIsVehicleStoppedVelocityThreshold)
+{
+  geometry_msgs::msg::TwistStamped sample;
+  sample.header.stamp = planner_data_->clock_->now();
+  sample.twist.linear.x = 0.002;
+  planner_data_->velocity_buffer.push_back(sample);
+
+  // Baseline 1e-3 threshold rejects 0.002 m/s longitudinal controller residual creep
+  EXPECT_FALSE(StopLineModule::isVehicleStopped(*planner_data_, 0.0, 1e-3));
+  // Aligned 0.015 m/s threshold accepts 0.002 m/s residual creep (and negative -0.002 m/s)
+  EXPECT_TRUE(StopLineModule::isVehicleStopped(*planner_data_, 0.0, 0.015));
+
+  planner_data_->velocity_buffer.front().twist.linear.x = -0.002;
+  EXPECT_TRUE(StopLineModule::isVehicleStopped(*planner_data_, 0.0, 0.015));
+
+  // Moving vehicle above threshold must not be treated as stopped
+  planner_data_->velocity_buffer.front().twist.linear.x = 0.02;
+  EXPECT_FALSE(StopLineModule::isVehicleStopped(*planner_data_, 0.0, 0.015));
+}

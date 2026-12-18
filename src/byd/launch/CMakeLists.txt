@@ -4,12 +4,9 @@ project(byd_launch)
 find_package(ament_cmake REQUIRED)
 
 install(FILES
-  bringup.launch.py
   parallel_bringup.launch.py
-  drivers.launch.py
-  applications.launch.py
   desktop_run.launch.py
-  reverse_parking.launch.py
+  desktop_and_parallel.launch.py
   pedestrian_safety_stop.launch.py
   launch_utils.py
   DESTINATION share/${PROJECT_NAME}/launch

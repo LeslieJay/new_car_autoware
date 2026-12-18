@@ -22,8 +22,10 @@
 #include <autoware/trajectory_follower_base/lateral_controller_base.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +58,19 @@ Controller::Controller(const rclcpp::NodeOptions & node_options) : Node("control
 
   const double ctrl_period = declare_parameter<double>("ctrl_period");
   timeout_thr_sec_ = declare_parameter<double>("timeout_thr_sec");
+  rcl_interfaces::msg::ParameterDescriptor watchdog_descriptor;
+  watchdog_descriptor.read_only = true;
+  input_timeout_sec_ = declare_parameter<double>("input_timeout_sec", 0.5, watchdog_descriptor);
+  input_future_tolerance_sec_ =
+    declare_parameter<double>("input_future_tolerance_sec", 0.1, watchdog_descriptor);
+  input_timeout_stop_acceleration_ =
+    declare_parameter<double>("input_timeout_stop_acceleration", -1.5, watchdog_descriptor);
+  if (
+    !std::isfinite(input_timeout_sec_) || input_timeout_sec_ <= 0.0 ||
+    !std::isfinite(input_future_tolerance_sec_) || input_future_tolerance_sec_ < 0.0 ||
+    !std::isfinite(input_timeout_stop_acceleration_) || input_timeout_stop_acceleration_ >= 0.0) {
+    throw std::invalid_argument("invalid trajectory follower input watchdog parameters");
+  }
   // NOTE: It is possible that using control_horizon could be expected to enhance performance,
   // but it is not a formal interface topic, only an experimental one.
   // So it is disabled by default.
@@ -63,6 +78,13 @@ Controller::Controller(const rclcpp::NodeOptions & node_options) : Node("control
     declare_parameter<bool>("enable_control_cmd_horizon_pub", false);
 
   diag_updater_->setHardwareID("trajectory_follower_node");
+  diag_updater_->add(
+    "input_data_freshness", [this](diagnostic_updater::DiagnosticStatusWrapper & stat) {
+      using diagnostic_msgs::msg::DiagnosticStatus;
+      stat.summary(
+        input_data_error_.empty() ? DiagnosticStatus::OK : DiagnosticStatus::ERROR,
+        input_data_error_.empty() ? "dynamic inputs are fresh" : input_data_error_);
+    });
 
   const auto lateral_controller_mode =
     getLateralControllerMode(declare_parameter<std::string>("lateral_controller_mode"));
@@ -140,30 +162,96 @@ Controller::LongitudinalControllerMode Controller::getLongitudinalControllerMode
 
 bool Controller::processData(rclcpp::Clock & clock)
 {
-  bool is_ready = true;
+  const auto ros_now = clock.now();
+  const auto steady_now = std::chrono::steady_clock::now();
+  input_data_error_.clear();
+  const bool clock_moved_back = previous_input_check_time_ && ros_now < *previous_input_check_time_;
+  previous_input_check_time_ = ros_now;
+  if (clock_moved_back) {
+    // Do not reuse pre-jump samples even if their stamps fit the new clock.
+    current_trajectory_ptr_.reset();
+    current_odometry_ptr_.reset();
+    current_steering_ptr_.reset();
+    current_accel_ptr_.reset();
+    input_received_at_ = {};
+    input_data_error_ = "ROS clock moved backwards; waiting for new dynamic inputs";
+  }
 
-  const auto & logData = [&clock, this](const std::string & data_type) {
-    RCLCPP_INFO_THROTTLE(
-      get_logger(), clock, logger_throttle_interval, "Waiting for %s data", data_type.c_str());
-  };
-
-  const auto & getData = [&logData](auto & dest, auto & sub, const std::string & data_type = "") {
-    const auto temp = sub.take_data();
-    if (temp) {
-      dest = temp;
-      return true;
+  const auto fail = [this](const std::string & reason) {
+    if (input_data_error_.empty()) {
+      input_data_error_ = reason;
     }
-    if (!data_type.empty()) logData(data_type);
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 2000, "Invalid controller input: %s", reason.c_str());
     return false;
   };
+  const auto get_dynamic_data =
+    [&](auto & dest, auto & sub, const auto stamp_of, size_t index, const std::string & name) {
+      // Newest returns nullptr when nothing new arrived. Re-reading a cache must never
+      // refresh the reception watchdog.
+      if (const auto fresh = sub.take_data()) {
+        dest = fresh;
+        input_received_at_.at(index) = steady_now;
+      }
+      if (!dest || !input_received_at_.at(index)) {
+        return fail("waiting for " + name);
+      }
+      const double reception_age =
+        std::chrono::duration<double>(steady_now - *input_received_at_.at(index)).count();
+      if (reception_age > input_timeout_sec_) {
+        return fail(name + " reception timeout");
+      }
+      const auto stamp = stamp_of(*dest);
+      if (stamp.sec < 0 || (stamp.sec == 0 && stamp.nanosec == 0) || stamp.nanosec >= 1000000000U) {
+        return fail(name + " has invalid timestamp");
+      }
+      const double age = (ros_now - rclcpp::Time(stamp, clock.get_clock_type())).seconds();
+      if (age < -input_future_tolerance_sec_ || age > input_timeout_sec_) {
+        return fail(name + " timestamp out of range");
+      }
+      return true;
+    };
 
-  is_ready &= getData(current_accel_ptr_, sub_accel_, "acceleration");
-  is_ready &= getData(current_steering_ptr_, sub_steering_, "steering");
-  is_ready &= getData(current_trajectory_ptr_, sub_ref_path_, "trajectory");
-  is_ready &= getData(current_odometry_ptr_, sub_odometry_, "odometry");
-  is_ready &= getData(current_operation_mode_ptr_, sub_operation_mode_, "operation mode");
+  bool is_ready = !clock_moved_back;
+  is_ready &= get_dynamic_data(
+    current_trajectory_ptr_, sub_ref_path_, [](const auto & msg) { return msg.header.stamp; }, 0,
+    "trajectory");
+  is_ready &= get_dynamic_data(
+    current_odometry_ptr_, sub_odometry_, [](const auto & msg) { return msg.header.stamp; }, 1,
+    "odometry");
+  is_ready &= get_dynamic_data(
+    current_steering_ptr_, sub_steering_, [](const auto & msg) { return msg.stamp; }, 2,
+    "steering");
+  is_ready &= get_dynamic_data(
+    current_accel_ptr_, sub_accel_, [](const auto & msg) { return msg.header.stamp; }, 3,
+    "acceleration");
 
+  // Operation mode is retained state, not a periodic measurement.
+  current_operation_mode_ptr_ = sub_operation_mode_.take_data();
+  if (!current_operation_mode_ptr_) {
+    is_ready = fail("waiting for operation mode");
+  }
   return is_ready;
+}
+
+void Controller::publishInputTimeoutStop()
+{
+  // Preserve startup behavior until both controllers have produced a valid command.
+  if (!last_valid_control_cmd_) {
+    return;
+  }
+  autoware_control_msgs::msg::Control stop;
+  stop.stamp = this->now();
+  stop.lateral.stamp = stop.stamp;
+  stop.lateral.steering_tire_angle = last_valid_control_cmd_->lateral.steering_tire_angle;
+  stop.lateral.steering_tire_rotation_rate = 0.0;
+  stop.lateral.is_defined_steering_tire_rotation_rate = true;
+  stop.longitudinal.stamp = stop.stamp;
+  stop.longitudinal.velocity = 0.0;
+  stop.longitudinal.acceleration = input_timeout_stop_acceleration_;
+  stop.longitudinal.is_defined_acceleration = true;
+  control_cmd_pub_->publish(stop);
+  published_time_publisher_->publish_if_subscribed(control_cmd_pub_, stop.stamp);
 }
 
 bool Controller::isTimeOut(
@@ -210,6 +298,8 @@ void Controller::callbackTimerControl()
   // 1. create input data
   const auto input_data = createInputData(*get_clock());
   if (!input_data) {
+    publishInputTimeoutStop();
+    diag_updater_->force_update();
     RCLCPP_INFO_THROTTLE(
       get_logger(), *get_clock(), 5000, "Control is skipped since input data is not ready.");
     return;
@@ -247,6 +337,7 @@ void Controller::callbackTimerControl()
   // 5. publish control command
   out.lateral = lat_out.control_cmd;
   out.longitudinal = lon_out.control_cmd;
+  last_valid_control_cmd_ = out;
   control_cmd_pub_->publish(out);
 
   // 6. publish debug

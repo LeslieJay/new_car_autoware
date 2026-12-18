@@ -53,7 +53,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'input_reverse_goal',
             default_value='/planning/parking/goal',
-            description='Reverse parking goal published by reverse_parking_planner',
+            description='Reverse parking goal published by agv_high_precision_reverse_controller',
         ),
         DeclareLaunchArgument(
             'input_odometry',

@@ -21,9 +21,7 @@
   <exec_depend>autoware_launch</exec_depend>
   <exec_depend>autoware_surround_obstacle_checker</exec_depend>
   <exec_depend>byd_vehicle_description</exec_depend>
-  <exec_depend>reverse_parking_planner</exec_depend>
   <exec_depend>rosbridge_server</exec_depend>
-  <exec_depend>agv_simple_reverse_planner</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>

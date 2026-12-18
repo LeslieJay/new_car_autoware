@@ -47,6 +47,7 @@ sites:  # 地图中的站点位置信息
   - [-12, 3.5]
 sites_num: 3
 micro_distance: 0.05
+skip_navigation_distance_threshold: 0.5  # 收到order后当前坐标与目标点平面距离小于该阈值(米)时，跳过下发前进话题与后退服务请求，直接视为已到达
 max_pause_time: 600	# 最大暂停时长
 # 通信配置
 communication_mode: "dual_channel"  # "ros2_only", "mqtt_only", "dual_channel"

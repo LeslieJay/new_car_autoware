@@ -25,9 +25,10 @@ find_package(autoware_system_msgs REQUIRED)
 find_package(autoware_adapi_v1_msgs REQUIRED)
 find_package(ref_slam_interface REQUIRED)
 find_package(agv_interfaces REQUIRED)
-find_package(reverse_parking_planner REQUIRED)
+find_package(agv_interfaces REQUIRED)
 find_package(autoware_control_msgs REQUIRED)
 find_package(autoware_vehicle_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 
 
 include_directories(
@@ -115,7 +116,7 @@ add_executable(goal_service_server
 ament_target_dependencies(
   autoware_auto_server
   "rclcpp"
-  "reverse_parking_planner"
+  "agv_interfaces"
   "autoware_system_msgs"
   "autoware_adapi_v1_msgs"
   "rclcpp_action"
@@ -126,6 +127,7 @@ ament_target_dependencies(
   "tf2_geometry_msgs"
   "autoware_control_msgs"
   "std_msgs"
+  "std_srvs"
 )
 
 # 添加依赖

@@ -98,6 +98,11 @@ namespace can_driver
         {
             return control_mode_publisher_;
         }
+        rclcpp::Publisher<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr
+        getQaaControlModePub() const
+        {
+            return qaa_control_mode_publisher_;
+        }
       
         /**
          * @brief 初始化 CAN 接收器，创建并绑定 socket。
@@ -155,6 +160,7 @@ void pushRecord(const can_frame &frame, double angle, double speed);
         rclcpp::Publisher<autoware_vehicle_msgs::msg::SteeringReport>::SharedPtr steering_publisher_;
         rclcpp::Publisher<autoware_vehicle_msgs::msg::VelocityReport>::SharedPtr velocity_publisher_;
         rclcpp::Publisher<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr control_mode_publisher_;
+        rclcpp::Publisher<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr qaa_control_mode_publisher_;
         rclcpp::Publisher<autoware_vehicle_msgs::msg::GearReport>::SharedPtr gear_report_publisher_;
         rclcpp::Publisher<ref_slam_interface::msg::BatteryState>::SharedPtr battery_publisher_;
         rclcpp::Publisher<vda5050_interfaces::msg::Error>::SharedPtr error_publisher_;

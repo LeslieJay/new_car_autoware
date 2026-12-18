@@ -252,8 +252,8 @@ ros2 topic pub --once /planning/mission_planning/goal geometry_msgs/msg/PoseStam
   "{header: {frame_id: 'map'}, pose: {position: {x: 243.26363433552328, y: -37.141902093574636, z: 89.28999999999957}, orientation: {x: -0.0033794693663022498, y: 0.003372215997922873, z: 0.24660542673218327, w: 0.9691042105224306}}}"
   
 倒车点1：
-ros2 service call /reverse_parking_planner/set_goal_pose \
-  reverse_parking_planner/srv/SetGoalPose \
+ros2 service call /agv_high_precision_reverse_controller/set_goal_pose \
+  agv_interfaces/srv/SetGoalPose \
   "{goal_pose: {header: {frame_id: 'map'}, pose: {position: {x: 242.385266, y: -37.619886, z: 89.290000}, orientation: {x: -0.0033794693663022498, y: 0.003372215997922873, z: 0.24660542673218327, w: 0.9691042105224306}}}}"
   
 点2：
@@ -261,8 +261,8 @@ ros2 topic pub --once /planning/mission_planning/goal geometry_msgs/msg/PoseStam
   "{header: {frame_id: 'map'}, pose: {position: {x: 261.444300524526, y: -28.175441045963222, z: 89.1799999991811}, orientation: {x: -0.0033794693663022498, y: 0.003372215997922873, z: 0.24660542673218327, w: 0.9691042105224306}}}"
 
 倒车点2：
-ros2 service call /reverse_parking_planner/set_goal_pose \
-  reverse_parking_planner/srv/SetGoalPose \
+ros2 service call /agv_high_precision_reverse_controller/set_goal_pose \
+  agv_interfaces/srv/SetGoalPose \
   "{goal_pose: {header: {frame_id: 'map'}, pose: {position: {x: 260.538544, y: -28.599240, z: 89.180000}, orientation: {x: -0.003919807370038459, y: 0.013610314398294736, z: 0.21705392966784673, w: 0.9760568559607102}}}}"
 
 

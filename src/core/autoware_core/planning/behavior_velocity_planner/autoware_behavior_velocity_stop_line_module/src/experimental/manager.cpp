@@ -37,6 +37,10 @@ StopLineModuleManager::StopLineModuleManager(rclcpp::Node & node)
     get_or_declare_parameter<double>(node, ns + ".required_stop_duration_sec");
   p.vehicle_stopped_duration_threshold =
     get_or_declare_parameter<double>(node, ns + ".vehicle_stopped_duration_threshold");
+  const auto vel_thresh_param = ns + ".vehicle_stopped_velocity_threshold";
+  p.vehicle_stopped_velocity_threshold = node.has_parameter(vel_thresh_param)
+    ? node.get_parameter(vel_thresh_param).as_double()
+    : node.declare_parameter<double>(vel_thresh_param, 0.015);
 }
 
 std::vector<StopLineWithLaneId> StopLineModuleManager::getStopLinesWithLaneIdOnPath(

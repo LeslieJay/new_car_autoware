@@ -63,11 +63,6 @@ def declare_bringup_arguments() -> list[DeclareLaunchArgument]:
         "config",
         "vehicle_state.param.yaml",
     )
-    reverse_parking_default = os.path.join(
-        get_package_share_directory("reverse_parking_planner"),
-        "config",
-        "reverse_parking_planner.param.yaml",
-    )
     can_rtk_default = os.path.join(
         get_package_share_directory("can_six_driver"),
         "config",
@@ -126,11 +121,6 @@ def declare_bringup_arguments() -> list[DeclareLaunchArgument]:
             description="Launch agv_to_rcs stack",
         ),
         DeclareLaunchArgument(
-            "enable_reverse_parking",
-            default_value="true",
-            description="Launch reverse parking wrapper",
-        ),
-        DeclareLaunchArgument(
             "enable_pedestrian_safety_stop",
             default_value="true",
             description="Stop for pedestrian or unknown objects around the vehicle",
@@ -169,11 +159,6 @@ def declare_bringup_arguments() -> list[DeclareLaunchArgument]:
             "can_driver_params_file",
             default_value=can_driver_default,
             description="can_driver params file",
-        ),
-        DeclareLaunchArgument(
-            "reverse_parking_config_file",
-            default_value=reverse_parking_default,
-            description="reverse_parking_planner config",
         ),
         DeclareLaunchArgument(
             "byd_vehicle_state_config_file",

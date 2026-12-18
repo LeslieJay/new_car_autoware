@@ -6,7 +6,7 @@
 - `rosbridge_server`：`rosbridge_websocket_launch.xml`，默认地址 `0.0.0.0:9090`。
 - 三个 `mosquitto_sub`：监听原 broker 的 `order`、`instantActions`、`state` 话题，QoS 1，并显示话题名。
 
-默认 MQTT 连接参数与原脚本一致。此入口不启动原脚本中注释的 CAN、雷达、Autoware、自动 engage、倒车规划和行人检测。它继承当前终端的 ROS 环境，统一输出到当前终端，Ctrl+C 由 launch 统一结束子进程，不再打开 GNOME 终端标签页。不要与原脚本重复运行。
+默认 MQTT 连接参数与原脚本一致。此入口不启动原脚本中注释的 CAN、雷达、Autoware、自动 engage 和倒车规划；原脚本中未注释的后方行人预警和 YOLO 检测目前也未纳入此入口。它继承当前终端的 ROS 环境，统一输出到当前终端，Ctrl+C 由 launch 统一结束子进程，不再打开 GNOME 终端标签页。不要与原脚本重复运行。
 
 ```bash
 cd ~/autoware
@@ -48,3 +48,15 @@ ros2 launch byd_launch desktop_run.launch.py enable_mqtt_monitor:=false
 源码解释：`agv_to_rcs/src/main.cpp` 先等待 `current_pose_listener->get_pose`，收到位姿后才初始化后续 MQTT 状态发布；原桌面脚本及新 launch 都不启动定位链路，因此本次主机缺少定位输入时无法证明完整业务正常。恢复条件为提供实际定位输入，重新检查位姿、RCS 初始化与状态上报；客户端缺失消息类型需与客户端期望的接口版本另行核对。
 
 截至 17:14:51，本次 launch 保持运行，未做退出清理测试。仅启动验证不涉及行驶，车辆/挂车尺寸、载荷、地图与行驶性能未验证。
+
+## 与 Autoware 一起启动
+
+`desktop_and_parallel.launch.py` 在同一个 ROS launch 进程中依次加载
+`parallel_bringup.launch.py` 与 `desktop_run.launch.py`，使用两者当前默认参数。
+它会启动实车 CAN、Autoware、激光雷达、倒车控制和 RCS 指令链路；
+只应由现场授权人员在确认没有重复运行的启动实例后使用。
+两个子入口同时启动，没有额外的业务就绪等待。
+
+```bash
+ros2 launch byd_launch desktop_and_parallel.launch.py
+```

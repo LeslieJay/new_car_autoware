@@ -220,14 +220,15 @@ void LaserRunningStateBehaviors::autoware_state_callback(const autoware_system_m
                 is_final_goal = (target_idx == static_cast<int>(order_messages_.node_size - 1));
             }
         }
-        // 只有当车辆到达了即满足先有的到达判定条件，收到状态6且误差小于1m的时候，才算到达
-        if (dist > 1.0) {
+        const double arrival_dist_limit = std::max(1.0, agv_config.skip_navigation_distance_threshold);
+        // 只有当车辆到达了即满足先有的到达判定条件，收到状态6且误差在允许范围内的时候，才算到达
+        if (dist > arrival_dist_limit) {
             if (node_) {
                 RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> 1.0m)，判定为未到达，忽略！", target_idx, dist);
+                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> %.2fm)，判定为未到达，忽略！", target_idx, dist, arrival_dist_limit);
             } else {
                 RCLCPP_WARN(rclcpp::get_logger("rclcpp"),
-                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> 1.0m)，判定为未到达，忽略！", target_idx, dist);
+                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> %.2fm)，判定为未到达，忽略！", target_idx, dist, arrival_dist_limit);
             }
             current_autoware_state_ = 0;
             return;
@@ -623,11 +624,29 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                 agv_driver_control->setPostion(goal_points_to_driver);
                 agv_driver_control->setForward(forward);
                 current_autoware_state_ = 0; // 下发新目标点前，清空旧的 state=6
-                target_arrived_ = false;
-                agv_driver_control->set_flag_finish(false);
                 active_target_index_ = static_cast<int>(point_index);
                 is_forward_goal_ = forward;
-                drive_state = agv_driver_control->control();
+
+                const double dist_to_goal = std::hypot(
+                    one_point.x - current_pose_.current_x,
+                    one_point.y - current_pose_.current_y);
+                if (agv_config.skip_navigation_distance_threshold > 0.0 &&
+                    dist_to_goal < agv_config.skip_navigation_distance_threshold) {
+                    RCLCPP_INFO(
+                        rclcpp::get_logger("rclcpp"),
+                        "【阈值内直接到达】当前坐标(%.3f, %.3f)与目标点[索引:%zu](%.3f, %.3f)平面距离 %.3fm < 阈值 %.3fm (命令:%s)，不向底层发送请求，直接按已到达继续处理！",
+                        current_pose_.current_x, current_pose_.current_y,
+                        point_index, one_point.x, one_point.y,
+                        dist_to_goal, agv_config.skip_navigation_distance_threshold,
+                        forward ? "前进" : "后退");
+                    agv_driver_control->mark_arrived_without_dispatch();
+                    target_arrived_ = true;
+                    drive_state = true;
+                } else {
+                    target_arrived_ = false;
+                    agv_driver_control->set_flag_finish(false);
+                    drive_state = agv_driver_control->control();
+                }
 
                 // 目标一旦下发，立刻将 INITIALIZING 切换为 RUNNING，防止段间切换或未收到 state 前仍停留在 INITIALIZING
                 bool switched_to_running = false;
@@ -755,13 +774,14 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                     dist = std::hypot(dx, dy);
                 }
 
-                // 4. 到达判定：收到状态6（或已锁存到达信号，或底层服务端已确认到达），且物理误差小于1m时判定到达
+                // 4. 到达判定：收到状态6（或已锁存到达信号，或底层服务端已确认到达），且物理误差在阈值允许范围内时判定到达
                 bool server_finished = agv_driver_control->get_flag_finish();
-                if ((target_arrived_.load() || current_autoware_state_ == 6 || server_finished) && dist <= 1.0)
+                const double arrival_dist_limit = std::max(1.0, agv_config.skip_navigation_distance_threshold);
+                if ((target_arrived_.load() || current_autoware_state_ == 6 || server_finished) && dist <= arrival_dist_limit)
                 {
                     RCLCPP_INFO(rclcpp::get_logger("rclcpp"),
-                        "【到达判定】成功到达目标点！state=%d, target_arrived=%d, server_finished=%d, dist=%.3fm <= 1.0m",
-                        current_autoware_state_.load(), target_arrived_.load() ? 1 : 0, server_finished ? 1 : 0, dist);
+                        "【到达判定】成功到达目标点！state=%d, target_arrived=%d, server_finished=%d, dist=%.3fm <= %.2fm",
+                        current_autoware_state_.load(), target_arrived_.load() ? 1 : 0, server_finished ? 1 : 0, dist, arrival_dist_limit);
                     target_arrived_ = true;
                     active_target_index_ = -1;
                     break;
@@ -1680,8 +1700,27 @@ void LaserRunningStateBehaviors::handle_pause(bool navigation, bool fork)
                 // 根据参数恢复相应的任务
                 if(navigation)
                 {
-                    restored_drive_state_ = agv_driver_control->control();
-                    std::cout << "取消暂停。已恢复导航任务！" << std::endl;
+                    double resume_dist = 999.0;
+                    if (!goal_points_to_driver.empty()) {
+                        const auto & target_pt = goal_points_to_driver.back();
+                        CurrentPose cur = current_pose_listener ? current_pose_listener->get_current_pose() : current_pose_;
+                        resume_dist = std::hypot(target_pt.x - cur.current_x, target_pt.y - cur.current_y);
+                    }
+                    if (order_listener && order_listener->get_order &&
+                        agv_config.skip_navigation_distance_threshold > 0.0 &&
+                        resume_dist < agv_config.skip_navigation_distance_threshold) {
+                        RCLCPP_INFO(
+                            rclcpp::get_logger("rclcpp"),
+                            "【取消暂停-阈值内直接到达】当前坐标与目标点平面距离 %.3fm < 阈值 %.3fm (命令:%s)，不向底层重发请求，直接按已到达继续处理！",
+                            resume_dist, agv_config.skip_navigation_distance_threshold,
+                            is_forward_goal_ ? "前进" : "后退");
+                        agv_driver_control->mark_arrived_without_dispatch();
+                        target_arrived_ = true;
+                        restored_drive_state_ = true;
+                    } else {
+                        restored_drive_state_ = agv_driver_control->control();
+                        std::cout << "取消暂停。已恢复导航任务！" << std::endl;
+                    }
                 }
                 
                 if(need_pause_fork)

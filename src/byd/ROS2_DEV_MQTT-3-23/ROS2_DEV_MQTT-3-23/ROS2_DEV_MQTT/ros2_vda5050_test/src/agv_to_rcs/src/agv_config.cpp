@@ -68,6 +68,8 @@ bool load_agv_config(const std::string& path) {
 
         agv_config.sites_num = config["sites_num"].as<int>();
         agv_config.micro_distance = config["micro_distance"].as<double>();
+        agv_config.skip_navigation_distance_threshold = config["skip_navigation_distance_threshold"] ?
+            config["skip_navigation_distance_threshold"].as<double>() : 0.5;
         agv_config.max_pause_time = config["max_pause_time"].as<int>();
 
         // 通信配置（设置默认值以保持向后兼容）

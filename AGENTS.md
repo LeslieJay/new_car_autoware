@@ -32,7 +32,7 @@
 - 绕障闭环与双模块对照：`src/byd/obstacle_avoidance_limit_test/README_dual_avoidance.md`。旧版单模块极限扫描见同目录 `README.md`，两者地图、坐标和判据不能直接混用。
 - 正向终点精度：`src/byd/forward_precision_test/README.md`；固定终点规划验收另读同目录 `GOAL_PLANNER_ACCEPTANCE.md`。其中阈值属于对应流程，不自动推广到全部测试。
 - 事件采集与缺包排查：`src/byd/byd_event_rosbag_recorder/README.md`、`src/byd/byd_system_event_monitor/README.md`。
-- 倒车控制或倒车泊车：先读 `src/byd/agv_high_precision_reverse_controller/README.md`、`src/byd/reverse_parking_planner/README.md`，区分正向 Autoware 控制与倒车外部控制链路。
+- 倒车控制或倒车泊车：先读 `src/byd/agv_high_precision_reverse_controller/README.md`，区分正向 Autoware 控制与倒车外部控制链路。
 - 启动和参数：从 `src/byd/launch/`、`src/launcher/autoware_launch/` 沿当前 launch 的 include、preset 和参数覆盖关系追踪。
 - 绕障模块确认沿实际 launch 的 include、preset 和参数覆盖追踪启用项，再用 manager 状态确认执行模块。分别核对 `simple_avoidance`、`static_obstacle_avoidance`、`avoidance_by_lane_change`、`simple_lc_avoidance` 和普通换道。
 
