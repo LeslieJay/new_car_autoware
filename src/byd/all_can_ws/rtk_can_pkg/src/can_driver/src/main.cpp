@@ -46,7 +46,7 @@ std::string g_six_dev_type = "SDK";
 int g_six_rtcm_port = 4405;
 std::string g_can_fd_if = "can1";
 canid_t g_can_fd_id = 0x611;
-std::string g_sixents_log_root = "/home/nvidia/autoware/log/sixtens";
+std::string g_sixents_log_root = "/mnt/driving_recorder/can/sixtens";
 }  // namespace
 
 int g_canfd_socket = -1;

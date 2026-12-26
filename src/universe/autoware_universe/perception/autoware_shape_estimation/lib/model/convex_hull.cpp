@@ -38,11 +38,11 @@ namespace
 bool makeConcaveFootprint(
   const std::vector<cv::Point> & points_mm, const std::vector<cv::Point> & hull_mm,
   float resolution, float connection_radius, float min_extent,
-  float min_area_reduction, std::vector<cv::Point> & footprint_mm)
+  float min_area_reduction, float erode_radius, std::vector<cv::Point> & footprint_mm)
 {
   if (
     points_mm.size() < 3 || hull_mm.size() < 3 || resolution <= 0.0f ||
-    connection_radius < 0.0f || min_area_reduction < 0.0f ||
+    connection_radius < 0.0f || erode_radius < 0.0f || min_area_reduction < 0.0f ||
     min_area_reduction >= 1.0f) {
     return false;
   }
@@ -80,6 +80,17 @@ bool makeConcaveFootprint(
     const auto kernel = cv::getStructuringElement(
       cv::MORPH_ELLIPSE, cv::Size(2 * radius + 1, 2 * radius + 1));
     cv::dilate(occupied, occupied, kernel);
+    // Erode before hull clipping so outer boundary points are not shrunk inward,
+    // while concave/interior boundaries return close to the actual point cloud.
+    const int erode_px = std::min(radius, static_cast<int>(std::round(erode_radius / resolution)));
+    if (erode_px > 0) {
+      const auto erode_kernel = (erode_px == radius)
+                                  ? kernel
+                                  : cv::getStructuringElement(
+                                      cv::MORPH_ELLIPSE,
+                                      cv::Size(2 * erode_px + 1, 2 * erode_px + 1));
+      cv::erode(occupied, occupied, erode_kernel);
+    }
   }
 
   std::vector<cv::Point> hull_pixels;
@@ -157,7 +168,8 @@ bool ConvexHullShapeModel::estimate(
     if (makeConcaveFootprint(
           v_pointcloud, v_polygon_points, params_.footprint_resolution,
           params_.footprint_connection_radius, params_.footprint_min_extent,
-          params_.footprint_min_area_reduction, concave_footprint)) {
+          params_.footprint_min_area_reduction, params_.footprint_erode_radius,
+          concave_footprint)) {
       v_polygon_points = std::move(concave_footprint);
     }
   }

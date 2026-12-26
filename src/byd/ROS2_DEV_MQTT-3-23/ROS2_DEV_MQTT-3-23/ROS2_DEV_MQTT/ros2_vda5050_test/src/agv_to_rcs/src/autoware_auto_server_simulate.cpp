@@ -12,7 +12,7 @@
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "ref_slam_interface/action/autoware_auto.hpp"
-#include "agv_interfaces/srv/set_goal_pose.hpp"
+#include "reverse_parking_planner/srv/set_goal_pose.hpp"
 #include "autoware_system_msgs/msg/autoware_state.hpp"
 #include "autoware_adapi_v1_msgs/srv/change_operation_mode.hpp"
 #include <tf2/LinearMath/Quaternion.h>
@@ -58,7 +58,7 @@ public:
             10
         );
 
-        reverse_parking_client_ = this->create_client<agv_interfaces::srv::SetGoalPose>(
+        reverse_parking_client_ = this->create_client<reverse_parking_planner::srv::SetGoalPose>(
             "/agv_high_precision_reverse_controller/set_goal_pose");
 
         autonomous_client_ = this->create_client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>(
@@ -95,7 +95,7 @@ private:
     rclcpp_action::Server<AutowareAuto>::SharedPtr action_server_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
-    rclcpp::Client<agv_interfaces::srv::SetGoalPose>::SharedPtr reverse_parking_client_;
+    rclcpp::Client<reverse_parking_planner::srv::SetGoalPose>::SharedPtr reverse_parking_client_;
 
     rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr autonomous_client_;
     rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr stop_client_;
@@ -354,13 +354,11 @@ private:
             }
         };
 
-        // ---- 1. 前进任务唤醒并切换到自主模式（TEST 下 no-op）；倒车任务交由倒车控制器自主切换 ----
-        if (forward) {
-            call_autonomous_mode();
-            if (!interruptible_sleep(150)) {
-                handle_startup_preempt();
-                return;
-            }
+        // ---- 1. 唤醒并切换到自主模式（TEST 下 no-op） ----
+        call_autonomous_mode();
+        if (!interruptible_sleep(150)) {
+            handle_startup_preempt();
+            return;
         }
 
         // ---- 2. 清空内部旧状态 ----
@@ -419,7 +417,7 @@ private:
                     return;
                 }
 
-                auto request = std::make_shared<agv_interfaces::srv::SetGoalPose::Request>();
+                auto request = std::make_shared<reverse_parking_planner::srv::SetGoalPose::Request>();
                 request->goal_pose = goal->goal_pose;
                 auto future = reverse_parking_client_->async_send_request(request);
 
@@ -443,9 +441,12 @@ private:
                     return;
                 }
                 RCLCPP_INFO(this->get_logger(),
-                    "Reverse parking goal accepted. Path points: %u. "
-                    "Delegating LOCAL/AUTONOMOUS handoff to reverse controller.",
-                    response->path_points_num);
+                    "Reverse parking goal accepted. Path points: %u", response->path_points_num);
+            }
+
+            if (!call_autonomous_mode()) {
+                RCLCPP_WARN(this->get_logger(),
+                    "Could not switch to autonomous mode for reverse, will retry in loop.");
             }
         }
 
@@ -548,15 +549,21 @@ private:
                 }
             }
 
-            // TEST 模式下跳过重发 goal / 反复 engage；倒车期间严禁抢占倒车控制器的 LOCAL 模式
-            if (!test_mode_ && forward && state == 0 && dist > 1.0 &&
+            // TEST 模式下跳过重发 goal / 反复 engage，避免刷日志
+            if (!test_mode_ && state == 0 && dist > 1.0 &&
                 (now - last_engage_retry_time).seconds() >= 1.5) {
-                geometry_msgs::msg::PoseStamped retry_pose = goal->goal_pose;
-                retry_pose.header.stamp = this->now();
-                goal_pub_->publish(retry_pose);
-                RCLCPP_INFO(this->get_logger(),
-                    "[%s] Autoware still in state=0 (dist=%.2fm). Re-publishing goal and re-engaging autonomous mode...",
-                    mode_str.c_str(), dist);
+                if (forward) {
+                    geometry_msgs::msg::PoseStamped retry_pose = goal->goal_pose;
+                    retry_pose.header.stamp = this->now();
+                    goal_pub_->publish(retry_pose);
+                    RCLCPP_INFO(this->get_logger(),
+                        "[%s] Autoware still in state=0 (dist=%.2fm). Re-publishing goal and re-engaging autonomous mode...",
+                        mode_str.c_str(), dist);
+                } else {
+                    RCLCPP_INFO(this->get_logger(),
+                        "[%s] Autoware still in state=0 (dist=%.2fm). Re-engaging autonomous mode...",
+                        mode_str.c_str(), dist);
+                }
                 call_autonomous_mode();
                 last_engage_retry_time = now;
             }

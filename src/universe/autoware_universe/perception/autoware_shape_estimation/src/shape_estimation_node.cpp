@@ -55,6 +55,8 @@ ShapeEstimationNode::ShapeEstimationNode(const rclcpp::NodeOptions & node_option
     static_cast<float>(declare_parameter<double>("footprint_resolution", 0.1));
   concave_params.footprint_connection_radius =
     static_cast<float>(declare_parameter<double>("footprint_connection_radius", 0.5));
+  concave_params.footprint_erode_radius =
+    static_cast<float>(declare_parameter<double>("footprint_erode_radius", 0.0));
   concave_params.footprint_min_extent =
     static_cast<float>(declare_parameter<double>("footprint_min_extent", 6.0));
   concave_params.footprint_min_area_reduction =

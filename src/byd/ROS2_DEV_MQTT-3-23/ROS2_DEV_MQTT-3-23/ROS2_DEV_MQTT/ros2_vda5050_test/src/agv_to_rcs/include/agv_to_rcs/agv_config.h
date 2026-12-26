@@ -124,6 +124,8 @@ struct InterruptOrderMessage{
     std::string action_type;
 
     std::string action_description;
+
+    std::string blocking_type;
     
     std::string action_status; // 表示该取消任务指令是否已完成
 
@@ -253,7 +255,6 @@ struct AGVConfig {
     std::vector<std::vector<double>> sites;
     int sites_num;
     double micro_distance;
-    double skip_navigation_distance_threshold = 0.5;
     int max_pause_time;
     
     // 新增：通信方式配置

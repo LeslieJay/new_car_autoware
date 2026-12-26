@@ -42,6 +42,9 @@ public:
     // 获取操作模式
     bool get_operation_mode();
 
+    // 获取 /qaa/status/control_mode 控制模式（返回是否已收到有效消息）
+    bool get_qaa_control_mode(uint8_t &mode);
+
     // IO数据接收标识
     bool get_io_data_flag;
 
@@ -66,8 +69,8 @@ public:
     // 二维码自动切换接收标识
     bool get_qr_automatic_switch_flag;
 
-    // 底盘控制模式话题接收标识 (/qaa/status/control_mode)
-    bool get_control_mode_flag;
+    // /qaa/status/control_mode 接收标识
+    bool get_qaa_control_mode_flag;
 
 private:
 
@@ -88,8 +91,8 @@ private:
     // 二维码自动切换回调函数
     void qr_automatic_switch_callback(const agv_interfaces::msg::AutomaticSwitch &msg);
 
-    // 底盘控制模式回调函数 (/qaa/status/control_mode)
-    void control_mode_callback(const autoware_vehicle_msgs::msg::ControlModeReport &msg);
+    // /qaa/status/control_mode 回调函数
+    void qaa_control_mode_callback(const autoware_vehicle_msgs::msg::ControlModeReport::SharedPtr msg);
 
     // 定时器回调函数
     void timer_callback();
@@ -99,7 +102,7 @@ private:
     rclcpp::Subscription<ref_slam_interface::msg::ErrData>::SharedPtr err_data_subscription_;
     rclcpp::Subscription<ref_slam_interface::msg::HardwareData>::SharedPtr hardware_data_subscription_;
     rclcpp::Subscription<agv_interfaces::msg::AutomaticSwitch>::SharedPtr qr_automatic_switch_subscription_;
-    rclcpp::Subscription<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr control_mode_subscription_;
+    rclcpp::Subscription<autoware_vehicle_msgs::msg::ControlModeReport>::SharedPtr qaa_control_mode_subscription_;
     rclcpp::Subscription<vda5050_interfaces::msg::Error>::SharedPtr vcu_subscription_;
     // 定时器
     rclcpp::TimerBase::SharedPtr timer_;
@@ -109,7 +112,7 @@ private:
     std::chrono::time_point<std::chrono::steady_clock> last_err_data_time_;
     std::chrono::time_point<std::chrono::steady_clock> last_hardware_data_time_;
     std::chrono::time_point<std::chrono::steady_clock> last_qr_automatic_switch_time_;
-    std::chrono::time_point<std::chrono::steady_clock> last_control_mode_time_;
+    std::chrono::time_point<std::chrono::steady_clock> last_qaa_control_mode_time_;
 
     // 数据存储（内部存储）
     ref_slam_interface::msg::IoData io_data_;
@@ -119,9 +122,8 @@ private:
     // 二维码数据
     agv_interfaces::msg::AutomaticSwitch qr_automatic_switch_;
 
-    // 底盘控制模式数据（来自can_ws发布的/qaa/status/control_mode）
-    autoware_vehicle_msgs::msg::ControlModeReport control_mode_report_;
-    bool has_control_mode_flag_{false};
+    // /qaa/status/control_mode 数据
+    autoware_vehicle_msgs::msg::ControlModeReport qaa_control_mode_;
 
     unsigned int vcu_watch_dog_out_count;
 

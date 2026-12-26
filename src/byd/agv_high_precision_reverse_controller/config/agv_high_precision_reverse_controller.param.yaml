@@ -66,10 +66,10 @@
       integral_limit: 0.50
 
     goal:
-      distance_tolerance: 0.020
-      yaw_tolerance: 0.017453292519943295  # 1 degree
-      stop_speed_tolerance: 0.025
-      required_settled_cycles: 10
+      distance_tolerance: 0.050
+      yaw_tolerance: 0.08726646259971647  # 5 degrees
+      stop_speed_tolerance: 0.001
+      required_settled_cycles: 50
 
     safety:
       odometry_timeout: 0.20

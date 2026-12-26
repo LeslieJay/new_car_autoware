@@ -33,11 +33,12 @@ std::vector<PathPoint> straightPath()
 }
 }  // namespace
 
-TEST(PrecisionReverseController, DefaultArrivalTolerancesAreTwoCentimetersAndOneDegree)
+TEST(PrecisionReverseController, DefaultArrivalTolerancesAreEightCentimetersAndFiveDegrees)
 {
   const ControllerParameters parameters;
-  EXPECT_DOUBLE_EQ(parameters.goal_distance_tolerance, 0.020);
-  EXPECT_NEAR(parameters.goal_yaw_tolerance, M_PI / 180.0, 1.0e-12);
+  EXPECT_DOUBLE_EQ(parameters.goal_distance_tolerance, 0.080);
+  EXPECT_NEAR(parameters.goal_yaw_tolerance, M_PI / 36.0, 1.0e-12);
+  EXPECT_DOUBLE_EQ(parameters.stop_speed_tolerance, 0.001);
 }
 
 TEST(PrecisionReverseController, RejectsForwardPath)
@@ -90,7 +91,7 @@ TEST(PrecisionReverseController, BrakingProfileSlowsNearGoal)
   ASSERT_TRUE(far_controller.setPath(straightPath()));
   ASSERT_TRUE(near_controller.setPath(straightPath()));
   const auto far = far_controller.compute({-0.2, 0.0, 0.0, 0.0}, 0.02);
-  const auto near = near_controller.compute({-1.95, 0.0, 0.0, 0.0}, 0.02);
+  const auto near = near_controller.compute({-1.90, 0.0, 0.0, 0.0}, 0.02);
   ASSERT_TRUE(far.valid);
   ASSERT_TRUE(near.valid);
   EXPECT_GT(far.target_speed, near.target_speed);
@@ -167,12 +168,14 @@ TEST(PrecisionReverseController, ClampsInvalidParametersAndProjectSpeedLimit)
   parameters.max_reverse_speed = 5.0;
   parameters.wheel_base = -1.0;
   parameters.goal_distance_tolerance = 0.025;
+  parameters.stop_speed_tolerance = 0.001;
   parameters.stop_trigger_distance = 0.060;
   parameters.max_lateral_error = std::numeric_limits<double>::quiet_NaN();
   PrecisionReverseController controller(parameters);
 
   EXPECT_LE(controller.parameters().max_reverse_speed, 2.0);
   EXPECT_GE(controller.parameters().wheel_base, 0.10);
+  EXPECT_DOUBLE_EQ(controller.parameters().stop_speed_tolerance, 0.001);
   EXPECT_LT(
     controller.parameters().stop_trigger_distance,
     controller.parameters().goal_distance_tolerance);

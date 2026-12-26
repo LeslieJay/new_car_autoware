@@ -10,6 +10,7 @@
     use_concave_footprint: true
     footprint_resolution: 0.1
     footprint_connection_radius: 0.5
+    footprint_erode_radius: 0.4
     footprint_min_extent: 6.0
     footprint_min_area_reduction: 0.15
     model_params:

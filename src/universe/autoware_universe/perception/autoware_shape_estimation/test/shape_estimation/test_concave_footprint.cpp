@@ -138,3 +138,61 @@ TEST(ConcaveFootprint, FallsBackToConvexHullForSmallObjects)
   // Center point (1.5, 1.0) should still be INSIDE because of fallback to convex hull
   EXPECT_GT(cv::pointPolygonTest(polygon, cv::Point2f(1.5f, 1.0f), false), 0);
 }
+
+TEST(ConcaveFootprint, ClosingReducesInteriorBloatWithoutBreakingContour)
+{
+  const auto cloud = makeCloud(false);  // U-shaped (top edge open)
+
+  ConcaveFootprintParams dilate_params;
+  dilate_params.use_concave_footprint = true;
+  dilate_params.footprint_resolution = 0.1f;
+  dilate_params.footprint_connection_radius = 0.5f;
+  dilate_params.footprint_erode_radius = 0.0f;
+  dilate_params.footprint_min_extent = 6.0f;
+  dilate_params.footprint_min_area_reduction = 0.15f;
+  ConvexHullShapeModel dilate_model(dilate_params);
+
+  ConcaveFootprintParams closed_params = dilate_params;
+  closed_params.footprint_erode_radius = 0.4f;
+  ConvexHullShapeModel closed_model(closed_params);
+
+  autoware_perception_msgs::msg::Shape dilate_shape;
+  geometry_msgs::msg::Pose dilate_pose;
+  ASSERT_TRUE(dilate_model.estimate(cloud, dilate_shape, dilate_pose));
+
+  autoware_perception_msgs::msg::Shape closed_shape;
+  geometry_msgs::msg::Pose closed_pose;
+  ASSERT_TRUE(closed_model.estimate(cloud, closed_shape, closed_pose));
+
+  const auto dilate_poly = getFootprintPoints(dilate_shape, dilate_pose);
+  const auto closed_poly = getFootprintPoints(closed_shape, closed_pose);
+
+  // Point (5.0, 0.35) is 0.35 m inside the concave opening away from the y=0 bar:
+  // dilation-only (r=0.5) marks it occupied, closing (r=0.5, erode=0.4) clears it.
+  EXPECT_GT(cv::pointPolygonTest(dilate_poly, cv::Point2f(5.0f, 0.35f), false), 0);
+  EXPECT_LT(cv::pointPolygonTest(closed_poly, cv::Point2f(5.0f, 0.35f), false), 0);
+  EXPECT_LT(cv::contourArea(closed_poly), 0.5 * cv::contourArea(dilate_poly));
+  // Outer boundary remains covered.
+  EXPECT_GE(cv::pointPolygonTest(closed_poly, cv::Point2f(5.0f, 0.0f), true), -0.1);
+}
+
+TEST(ConcaveFootprint, ClosingKeepsAClosedLargeObjectOccupied)
+{
+  const auto cloud = makeCloud(true);  // Closed rectangle
+
+  ConcaveFootprintParams params;
+  params.use_concave_footprint = true;
+  params.footprint_resolution = 0.1f;
+  params.footprint_connection_radius = 0.5f;
+  params.footprint_erode_radius = 0.4f;
+  params.footprint_min_extent = 6.0f;
+  params.footprint_min_area_reduction = 0.15f;
+  ConvexHullShapeModel model(params);
+
+  autoware_perception_msgs::msg::Shape shape;
+  geometry_msgs::msg::Pose pose;
+  ASSERT_TRUE(model.estimate(cloud, shape, pose));
+
+  const auto polygon = getFootprintPoints(shape, pose);
+  EXPECT_GT(cv::pointPolygonTest(polygon, cv::Point2f(5.0f, 2.0f), false), 0);
+}

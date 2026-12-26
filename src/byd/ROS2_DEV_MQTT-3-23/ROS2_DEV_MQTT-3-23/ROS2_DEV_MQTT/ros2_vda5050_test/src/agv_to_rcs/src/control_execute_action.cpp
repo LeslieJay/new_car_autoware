@@ -22,16 +22,17 @@ int executeChargeAction(
     const std::string& action_id = order_messages.msg_state.action_states[action_index].action_id;
 
     std::cout << "调度系统发布充电任务！" << std::endl;
-    order_messages.msg_state.action_states[action_index].action_status = "CHARGE";
+    const bool status_was_initializing =
+        (order_messages.msg_state.action_states[action_index].action_status == "INITIALIZING");
+    order_messages.msg_state.action_states[action_index].action_status = "RUNNING";
     if (order_listener) {
-        order_listener->update_charge_action_status("CHARGE");
+        order_listener->update_charge_action_status("RUNNING");
     }
-    if (agv_data_publish) {
+    if (status_was_initializing && agv_data_publish) {
         agv_data_publish->state_timer_callback();
     }
 
     if (wait_before_charge) {
-        // 等待小车停稳后再切换充电模式
         std::this_thread::sleep_for(std::chrono::milliseconds(1000 * 15));
     }
 
@@ -150,8 +151,13 @@ int LaserExecuteAction::have_action(OrderMessages &order_messages,int point_inde
         int i = 0;
         // 遍历动作容器
         for(i=0;i<order_messages.action_size;i++){
-            if(order_messages.msg_state.action_states[i].action_id == it->second)
+            if(i < static_cast<int>(order_messages.msg_state.action_states.size()) &&
+               order_messages.msg_state.action_states[i].action_id == it->second)
                 break;
+        }
+        if(i >= order_messages.action_size || i >= static_cast<int>(order_messages.msg_state.action_states.size())){
+            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "未找到匹配的动作ID: %s，跳过", it->second.c_str());
+            continue;
         }
 
         std::cout << "action_type ： " << order_messages.msg_state.action_states[i].action_type.c_str() << std::endl;
@@ -369,8 +375,13 @@ int QRExecuteAction::have_action(OrderMessages &order_messages,int point_index){
         int i = 0;
         // 遍历动作容器
         for(i=0;i<order_messages.action_size;i++){
-            if(order_messages.msg_state.action_states[i].action_id == it->second)
+            if(i < static_cast<int>(order_messages.msg_state.action_states.size()) &&
+               order_messages.msg_state.action_states[i].action_id == it->second)
                 break;
+        }
+        if(i >= order_messages.action_size || i >= static_cast<int>(order_messages.msg_state.action_states.size())){
+            RCLCPP_WARN(rclcpp::get_logger("rclcpp"), "未找到匹配的动作ID: %s，跳过", it->second.c_str());
+            continue;
         }
 
         std::cout << "action_type ： " << order_messages.msg_state.action_states[i].action_type.c_str() << std::endl;

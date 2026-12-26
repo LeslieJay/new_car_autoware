@@ -17,7 +17,6 @@
 #include "autoware_adapi_v1_msgs/srv/change_operation_mode.hpp"
 #include "autoware_control_msgs/msg/control.hpp"
 #include "std_msgs/msg/u_int8.hpp"
-#include "std_srvs/srv/trigger.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/utils.h>
 
@@ -62,8 +61,6 @@ public:
   
         reverse_parking_client_ = this->create_client<agv_interfaces::srv::SetGoalPose>(
             "/agv_high_precision_reverse_controller/set_goal_pose");
-        reverse_cancel_client_ = this->create_client<std_srvs::srv::Trigger>(
-            "/agv_high_precision_reverse_controller/cancel");
 
         autonomous_client_ = this->create_client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>(
             "/api/operation_mode/change_to_autonomous");
@@ -109,19 +106,18 @@ public:
             running_ = false;
             preempt_requested_ = true;
         }
-        
         goal_cv_.notify_all();
         if (worker_thread_.joinable()) {
             worker_thread_.join();
         }
     }
 
+    
 private:
     rclcpp_action::Server<AutowareAuto>::SharedPtr action_server_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;
     rclcpp::Client<agv_interfaces::srv::SetGoalPose>::SharedPtr reverse_parking_client_;
-    rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr reverse_cancel_client_;
 
     rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr autonomous_client_;
     rclcpp::Client<autoware_adapi_v1_msgs::srv::ChangeOperationMode>::SharedPtr stop_client_;
@@ -200,24 +196,6 @@ private:
             }
         }
         RCLCPP_WARN(this->get_logger(), "Timeout while switching to stop mode.");
-        return false;
-    }
-
-    bool call_reverse_cancel()
-    {
-        if (!reverse_cancel_client_->service_is_ready()) {
-            RCLCPP_WARN(this->get_logger(), "Reverse cancel service not ready.");
-            return false;
-        }
-        auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
-        auto future = reverse_cancel_client_->async_send_request(request);
-        if (future.wait_for(std::chrono::seconds(1)) == std::future_status::ready) {
-            auto response = future.get();
-            RCLCPP_INFO(this->get_logger(), "Reverse cancel response: success=%d, msg=%s",
-                        response->success ? 1 : 0, response->message.c_str());
-            return response->success;
-        }
-        RCLCPP_WARN(this->get_logger(), "Timeout while calling reverse cancel service.");
         return false;
     }
 
@@ -389,9 +367,6 @@ private:
         auto handle_startup_preempt = [&]() {
             RCLCPP_WARN(this->get_logger(), "[%s] Preempted/canceled during startup, stopping.",
                         mode_str.c_str());
-            if (!forward) {
-                call_reverse_cancel();
-            }
             call_stop_mode();
             if (goal_handle->is_active()) {
                 result->success = false;
@@ -405,13 +380,11 @@ private:
             }
         };
 
-        // ---- 1. 前进任务唤醒并切换到自主模式；倒车任务交由倒车控制器自主切换 LOCAL/AUTONOMOUS ----
-        if (forward) {
-            call_autonomous_mode();
-            if (!interruptible_sleep(150)) {
-                handle_startup_preempt();
-                return;
-            }
+        // ---- 1. 如果此前处于暂停/停止模式，先唤醒并切换到自主模式，确保 Autoware 退出 STOP 状态 ----
+        call_autonomous_mode();
+        if (!interruptible_sleep(150)) {
+            handle_startup_preempt();
+            return;
         }
 
         // ---- 2. 清空内部旧状态 ----
@@ -503,9 +476,12 @@ private:
                 return;
             }
             RCLCPP_INFO(this->get_logger(),
-                "Reverse parking goal accepted. Path points: %u. "
-                "Delegating LOCAL/AUTONOMOUS handoff to reverse controller.",
-                response->path_points_num);
+                "Reverse parking goal accepted. Path points: %u", response->path_points_num);
+
+            if (!call_autonomous_mode()) {
+                RCLCPP_WARN(this->get_logger(),
+                    "Could not switch to autonomous mode for reverse, will retry in loop.");
+            }
         }
 
         RCLCPP_INFO(this->get_logger(),
@@ -556,9 +532,6 @@ private:
             if (preempted()) {
                 RCLCPP_WARN(this->get_logger(), "[%s] Preempted/canceled, stopping.",
                             mode_str.c_str());
-                if (!forward) {
-                    call_reverse_cancel();
-                }
                 call_stop_mode();
                 if (goal_handle->is_active()) {
                     result->success = false;
@@ -649,14 +622,20 @@ private:
                 }
             }
 
-            // 仅前进模式执行自主模式重试；倒车期间严禁抢占倒车控制器的 LOCAL 模式
-            if (forward && state == 0 && dist > 1.0 && (now - last_engage_retry_time).seconds() >= 1.5) {
-                geometry_msgs::msg::PoseStamped retry_pose = goal->goal_pose;
-                retry_pose.header.stamp = this->now();
-                goal_pub_->publish(retry_pose);
-                RCLCPP_INFO(this->get_logger(),
-                    "[%s] Autoware still in state=0 (dist=%.2fm). Re-publishing goal and re-engaging autonomous mode...",
-                    mode_str.c_str(), dist);
+            // 车辆未启动或处于等待介入状态处理 (若 dist > 1.0m 且 state == 0，说明未进入自主行驶或规划未启动)
+            if (state == 0 && dist > 1.0 && (now - last_engage_retry_time).seconds() >= 1.5) {
+                if (forward) {
+                    geometry_msgs::msg::PoseStamped retry_pose = goal->goal_pose;
+                    retry_pose.header.stamp = this->now();
+                    goal_pub_->publish(retry_pose);
+                    RCLCPP_INFO(this->get_logger(),
+                        "[%s] Autoware still in state=0 (dist=%.2fm). Re-publishing goal and re-engaging autonomous mode...",
+                        mode_str.c_str(), dist);
+                } else {
+                    RCLCPP_INFO(this->get_logger(),
+                        "[%s] Autoware still in state=0 (dist=%.2fm). Re-engaging autonomous mode...",
+                        mode_str.c_str(), dist);
+                }
                 call_autonomous_mode();
                 last_engage_retry_time = now;
             }

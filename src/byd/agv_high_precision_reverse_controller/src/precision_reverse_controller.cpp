@@ -135,7 +135,7 @@ ControllerParameters PrecisionReverseController::sanitizeParameters(ControllerPa
 
   p.goal_distance_tolerance = std::max(0.005, finiteOr(p.goal_distance_tolerance, 0.020));
   p.goal_yaw_tolerance = std::max(0.002, finiteOr(p.goal_yaw_tolerance, 0.017453292519943295));
-  p.stop_speed_tolerance = std::max(0.005, finiteOr(p.stop_speed_tolerance, 0.025));
+  p.stop_speed_tolerance = std::max(0.001, finiteOr(p.stop_speed_tolerance, 0.025));
   const double max_stop_trigger = std::max(0.0, p.goal_distance_tolerance - 0.002);
   p.stop_trigger_distance = std::clamp(
     finiteOr(p.stop_trigger_distance, 0.005), 0.0, max_stop_trigger);

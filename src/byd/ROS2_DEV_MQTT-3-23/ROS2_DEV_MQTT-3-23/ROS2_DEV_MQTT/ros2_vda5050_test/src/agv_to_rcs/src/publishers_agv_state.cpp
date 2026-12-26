@@ -273,7 +273,10 @@ void AGVDataPublish::State_timer_callback(){
 
     // 检测操作模式发生变化，立即上报 state
     if (can_data_listener_) {
-        bool current_operation_mode = can_data_listener_->get_operation_mode();
+        uint8_t control_mode = 0;
+        bool current_operation_mode = can_data_listener_->get_qaa_control_mode(control_mode)
+            ? (control_mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS)
+            : can_data_listener_->get_operation_mode();
         if (last_operation_mode_ != current_operation_mode) {
             RCLCPP_INFO(node_->get_logger(), "检测到操作模式发生变化（%s -> %s），立即上报 state",
                 last_operation_mode_ ? "AUTOMATIC" : "MANUAL",
@@ -416,6 +419,7 @@ void AGVDataPublish::state_timer_callback(const std::string& fault_code){
         message.action_states[i].action_type = order_messages_.msg_state.action_states[i].action_type;
         message.action_states[i].action_description = order_messages_.msg_state.action_states[i].action_description;
         message.action_states[i].action_status = order_messages_.msg_state.action_states[i].action_status;
+        message.action_states[i].blocking_type = order_messages_.msg_state.action_states[i].blocking_type;
     }
     RCLCPP_INFO(node_->get_logger(),"action数据完成填充，大小 %zu", valid_action_size);
     // 当前位姿
@@ -440,7 +444,12 @@ void AGVDataPublish::state_timer_callback(const std::string& fault_code){
     message.agv_position.position_initialized = agv_config.agv_position.position_initialized;
 
     // 运行模式
-    if (can_data_listener_ && can_data_listener_->get_operation_mode() == 0) {
+    uint8_t control_mode = 0;
+    if (can_data_listener_ && can_data_listener_->get_qaa_control_mode(control_mode)) {
+        message.operating_mode = (control_mode == autoware_vehicle_msgs::msg::ControlModeReport::AUTONOMOUS)
+            ? "AUTOMATIC"
+            : "MANUAL";
+    } else if (can_data_listener_ && can_data_listener_->get_operation_mode() == 0) {
         message.operating_mode = "MANUAL";
     } else {
         message.operating_mode = "AUTOMATIC";

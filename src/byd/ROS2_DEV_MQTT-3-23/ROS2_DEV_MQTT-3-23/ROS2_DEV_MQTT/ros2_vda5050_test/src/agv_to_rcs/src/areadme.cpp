@@ -36,6 +36,11 @@ ros2 topic echo /control/rear_warning_level
 rm -rf build/agv_to_rcs build/byd_launch        install/agv_to_rcs install/byd_launch
 colcon build --packages-select agv_to_rcs byd_launch --symlink-install
 
+cansend can1 610##12450424F584353444B2C302C303B
+cansend can1 610##12450424F5853415645
+candump can1,610:7FF
+
+
 升起
 cansend can0 401#0000000001000000
 下降
@@ -216,3 +221,9 @@ publishers_agv_state.cpp 中停在目标点附近会每秒重复上报，且 aut
 
 小提醒：正式上线前记得把 autoware_auto_server.cpp 里用于测试的 forward_planning_timeout_ms 默认值从 100000（100s）改回 10000（10s）。
 
+
+
+ROS2_DEV_MQTT-3-23这个代码在收到action_type: 'CHARGE'这样的充电命令，如ros2 topic pub --once /uagv/v1/BYD/qaa0002/order vda5050_interfaces/msg/AGVOrder "{header_id: 0, timestamp: '2026-08-05T10:00:00+08:00', version: 'v1', manufacturer: 'BYD', serial_number: 'qaa0002', order_id: 'b32d7a42-2b1e-4b12-9531-31b6f226cee1', order_update_id: 0, zone_set_id: '22', nodes: [{node_id: '22_54', sequence_id: 0, released: true, actions: [], node_position: {x: 167.678558349609, y: -194.128631591797, theta: -2.69616770744324, map_id: '22', allowed_deviation_xy: 1.5, allowed_deviation_theta: 0.5}}, {node_id: '22_53', sequence_id: 2, released: true, actions: [{action_type: 'CHARGE', action_id: '5d962a1c-40e4-4a7d-9006-700720711bc6', blocking_type: 'HARD', action_parameters: []}], node_position: {x: 167.678558349609, y: -194.128631591797, theta: -2.69616770744324, map_id: '22', allowed_deviation_xy: 1.5, allowed_deviation_theta: 0.5}}], edges: [{edge_id: '22_54-22_53', sequence_id: 1, released: true, start_node_id: '22_54', end_node_id: '22_53', actions: [], max_speed: 1.0, orientation: 0.0, orientation_type: 'TANGENTIAL', rotation_allowed: true, trajectory: {degree: 1, knot_vector: [], control_points: [{x: 167.678558349609, y: -194.128631591797, weight: 1.0}, {x: 167.678558349609, y: -194.128631591797, weight: 1.0}]}, obstacle_avoidance_channel: 0}]}"
+之后，给/uagv/v1/BYD/qaa0002/state上报的actionType状态改为CHARGE,当收到ros2 topic pub /uagv/v1/BYD/qaa0002/instantActions vda5050_interfaces/msg/AGVInstantActions "{header_id: 1, timestamp: '2026-08-05T10:02:00.000000', version: 'v1', manufacturer: 'BYD', serial_number: 'qaa0002', actions: [{action_type: 'start_charge', action_id: 'f9459907-a47a-49ca-a19e-c1aa7c5f0862', action_description: '', blocking_type: 'HARD', action_parameters: []}]}" --once
+后上报的状态依旧是CHARGE当收到ros2 topic pub --once /uagv/v1/BYD/qaa0002/instantActions vda5050_interfaces/msg/AGVInstantActions "{header_id: 464, timestamp: '2026-11-18T14:28:12.200500', version: v1, manufacturer: BYD, serial_number: qaa0002, actions: [{action_type: stop_charge, action_id: 'a44a1a2d-401f-4edd-b3c7-7d32861f8abd', action_description: '', blocking_type: HARD, action_parameters: []}]}"后，上报CHARGE(finished)，当前任务被认为完成。或者在充电任务的过程中，收到取消任务ros2 topic pub --once /uagv/v1/BYD/qaa0002/instantActions vda5050_interfaces/msg/AGVInstantActions "{header_id: 2, timestamp: '2026-09-16T10:45:00.000000+08:00', version: v1, manufacturer: BYD, serial_number: qaa0002, actions: [{action_type: cancelOrder, action_id: cancel_001, blocking_type: HARD}]}"
+上报的/uagv/v1/BYD/qaa0002/state中，actionType改为上报CHARGE(finished)

@@ -254,7 +254,7 @@ private:
   double min_stuck_progress_{0.03};
   double caution_reverse_speed_{0.10};
   ReversePlanParameters plan_parameters_{};
-  std::size_t required_settled_cycles_{10U};
+  std::size_t required_settled_cycles_{50U};
   std::uint64_t handoff_generation_{0U};
   std::size_t handoff_retry_count_{0U};
   std::size_t max_handoff_retries_{40U};

@@ -58,7 +58,21 @@ double calcStopDistance(
 {
   const auto stop_idx_opt = autoware::motion_utils::searchZeroVelocityIndex(traj.points);
 
-  const size_t end_idx = stop_idx_opt ? *stop_idx_opt : traj.points.size() - 1;
+  size_t end_idx = traj.points.size() - 1;
+  if (stop_idx_opt) {
+    end_idx = *stop_idx_opt;
+    constexpr double near_zero_velocity_threshold = 1.0e-3;
+    for (size_t i = end_idx; i < traj.points.size(); ++i) {
+      const double velocity = traj.points.at(i).longitudinal_velocity_mps;
+      if (std::abs(velocity) >= near_zero_velocity_threshold) {
+        break;
+      }
+      if (velocity == 0.0) {
+        end_idx = i;
+        break;
+      }
+    }
+  }
   const size_t seg_idx = autoware::motion_utils::findFirstNearestSegmentIndexWithSoftConstraints(
     traj.points, current_pose, max_dist, max_yaw);
   const double signed_length_on_traj = autoware::motion_utils::calcSignedArcLength(

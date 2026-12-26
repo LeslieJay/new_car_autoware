@@ -100,6 +100,149 @@ TEST(TestLongitudinalControllerUtils, calcStopDistance)
   EXPECT_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, max_dist, max_yaw), 3.0);
 }
 
+TEST(TestLongitudinalControllerUtils, calcStopDistanceUsesExplicitZeroInFirstNearZeroRun)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+  Pose current_pose;
+  current_pose.position.x = 0.0;
+
+  Trajectory traj;
+  const auto add_point = [&traj](const double x, const double velocity) {
+    TrajectoryPoint point;
+    point.pose.position.x = x;
+    point.pose.orientation.w = 1.0;
+    point.longitudinal_velocity_mps = velocity;
+    traj.points.push_back(point);
+  };
+  add_point(0.0, 1.0);
+  add_point(1.0, 0.0004);
+  add_point(2.0, 0.0);
+  add_point(3.0, 0.0);
+
+  EXPECT_DOUBLE_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7), 2.0);
+}
+
+TEST(TestLongitudinalControllerUtils, calcStopDistanceKeepsFirstNearZeroWithoutExplicitZero)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+  Pose current_pose;
+
+  Trajectory traj;
+  const auto add_point = [&traj](const double x, const double velocity) {
+    TrajectoryPoint point;
+    point.pose.position.x = x;
+    point.pose.orientation.w = 1.0;
+    point.longitudinal_velocity_mps = velocity;
+    traj.points.push_back(point);
+  };
+  add_point(0.0, 1.0);
+  add_point(1.0, 0.0004);
+  add_point(2.0, -0.0002);
+  add_point(3.0, 1.0);
+
+  EXPECT_DOUBLE_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7), 1.0);
+}
+
+TEST(TestLongitudinalControllerUtils, calcStopDistanceDoesNotSkipResumedSpeedForLaterStop)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+  Pose current_pose;
+
+  Trajectory traj;
+  const auto add_point = [&traj](const double x, const double velocity) {
+    TrajectoryPoint point;
+    point.pose.position.x = x;
+    point.pose.orientation.w = 1.0;
+    point.longitudinal_velocity_mps = velocity;
+    traj.points.push_back(point);
+  };
+  add_point(0.0, 1.0);
+  add_point(1.0, 0.0004);
+  add_point(2.0, 0.002);
+  add_point(3.0, 0.0);
+
+  EXPECT_DOUBLE_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7), 1.0);
+}
+
+TEST(TestLongitudinalControllerUtils, calcStopDistanceUsesAbsoluteVelocityForReverse)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+  Pose current_pose;
+
+  Trajectory traj;
+  const auto add_point = [&traj](const double x, const double velocity) {
+    TrajectoryPoint point;
+    point.pose.position.x = x;
+    point.pose.orientation.w = 1.0;
+    point.longitudinal_velocity_mps = velocity;
+    traj.points.push_back(point);
+  };
+  add_point(0.0, -1.0);
+  add_point(1.0, -0.0004);
+  add_point(2.0, 0.0);
+
+  EXPECT_DOUBLE_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7), 2.0);
+}
+
+TEST(TestLongitudinalControllerUtils, calcStopDistanceIsNegativeAfterPassingStopPoint)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+  Pose current_pose;
+  current_pose.position.x = 1.2;
+
+  Trajectory traj;
+  TrajectoryPoint point;
+  point.pose.orientation.w = 1.0;
+  point.pose.position.x = 0.0;
+  point.longitudinal_velocity_mps = 1.0;
+  traj.points.push_back(point);
+  point.pose.position.x = 1.0;
+  point.longitudinal_velocity_mps = 0.0;
+  traj.points.push_back(point);
+
+  EXPECT_DOUBLE_EQ(longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7), -0.2);
+}
+
+TEST(TestLongitudinalControllerUtils, calcStopDistanceRealBagEarlyNearZeroBeforeGoal)
+{
+  using autoware_planning_msgs::msg::Trajectory;
+  using autoware_planning_msgs::msg::TrajectoryPoint;
+  using geometry_msgs::msg::Pose;
+
+  // The final two points from the 2026-12-24 11:02:09.392 bag trajectory.
+  // The current pose is reconstructed from that control frame's logged goal-frame errors.
+  Trajectory traj;
+  TrajectoryPoint point;
+  point.pose.position.x = -108.45889276727414;
+  point.pose.position.y = -21.475181555569186;
+  point.pose.orientation.w = 1.0;
+  point.longitudinal_velocity_mps = 0.00040124019142240286;
+  traj.points.push_back(point);
+  point.pose.position.x = -108.40778946053487;
+  point.pose.position.y = -21.446168624659336;
+  point.longitudinal_velocity_mps = 0.0;
+  traj.points.push_back(point);
+
+  Pose current_pose;
+  current_pose.position.x = -108.4472482523691;
+  current_pose.position.y = -21.488554153225106;
+  current_pose.orientation.w = 1.0;
+
+  const double stop_distance = longitudinal_utils::calcStopDistance(current_pose, traj, 3.0, 0.7);
+  EXPECT_GT(stop_distance, 0.005);
+  EXPECT_NEAR(stop_distance, 0.0552406, 1.0e-4);
+}
+
 TEST(TestLongitudinalControllerUtils, shouldRecoverFromClearedStop)
 {
   EXPECT_TRUE(longitudinal_utils::shouldRecoverFromClearedStop(false, true, true));

@@ -27,6 +27,7 @@ struct ConcaveFootprintParams
   bool use_concave_footprint{false};
   float footprint_resolution{0.1f};
   float footprint_connection_radius{0.5f};
+  float footprint_erode_radius{0.0f};
   float footprint_min_extent{6.0f};
   float footprint_min_area_reduction{0.15f};
 };

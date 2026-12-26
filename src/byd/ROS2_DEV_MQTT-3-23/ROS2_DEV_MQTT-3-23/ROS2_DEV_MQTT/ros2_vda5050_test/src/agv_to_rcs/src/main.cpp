@@ -237,6 +237,11 @@ int main(int argc, char const *argv[])
     instant_action_listener->set_order_listener(order_listener);
     instant_action_listener->set_data_publish(agv_data_publish);
     order_listener->set_data_publish(agv_data_publish);
+    order_listener->set_on_new_order_callback([instant_action_listener]() {
+        if (instant_action_listener) {
+            instant_action_listener->clear_charge_latches();
+        }
+    });
 
     // AGV运行过程中的核心重要变量
     AGVBone agv_bone(all_nodes,

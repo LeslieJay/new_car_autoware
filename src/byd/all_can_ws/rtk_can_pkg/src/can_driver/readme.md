@@ -53,5 +53,5 @@ ros2 run can_six_driver can_rtk_node --ros-args \
 ## 参数（`config/can_params.yaml`）
 
 - `interface1` / `can1_use` / `bitrate1`
-- `raw_log_basename`：原始 CAN 日志前缀（默认 `/tmp/rtk_canfd/rtk_canfd`）
+- `raw_log_basename`：原始 CAN 日志前缀（默认 `/mnt/driving_recorder/can/rtk_data`）
 - `ca_cert_path`：六分根证书路径（默认包内 `share/can_six_driver/certs/sixentsCA.crt`）

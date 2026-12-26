@@ -154,7 +154,7 @@ NDT 的 /home/nvidia/autoware/src/launcher/autoware_launch/autoware_launch/confi
 | longitudinal.use_signed_reverse_velocity=true | 倒车速度命令符号协议；与 CAN/车辆接口不一致可能导致反向错误或不动。 |
 | longitudinal.comfortable_deceleration=0.25、stop_margin=0.060、stop_trigger_distance=0.015、final_approach_distance=0.60 | 倒车提前减速、末端截停和最终接近区；受制动延迟、低速惯性和目标精度影响。 |
 | longitudinal.max_acceleration=0.30、max_deceleration=0.50、speed_kp=1.50、speed_ki=0.20、integral_limit=0.50 | 加减速及速度 PI，需按空满载、坡道和手动刹车释放后的恢复行为验证。 |
-| goal.distance_tolerance=0.020、yaw_tolerance=0.01745、stop_speed_tolerance=0.025、required_settled_cycles=10 | 终点距离/航向、停稳速度及连续周期判据；设得小于定位和执行重复精度会导致长期无法完成。 |
+| goal.distance_tolerance=0.080、yaw_tolerance=0.08727、stop_speed_tolerance=0.001、required_settled_cycles=50 | 终点距离/航向、停稳速度及连续周期判据；设得小于定位和执行重复精度会导致长期无法完成。 |
 | safety.odometry_timeout=0.20、steering_timeout=0.50、rear_warning_timeout=0.50 | 反馈/预警消息失联阈值，需考虑传感器频率和网络延迟；不可仅为消除误停而放宽。 |
 | safety.max_lateral_error=0.40、max_heading_error=0.60、overshoot_tolerance=0.200 | 跟踪偏差和越过终点保护，需适配通道宽度、车尾/挂车扫掠和定位误差。 |
 | safety.max_stuck_time=-1.0 s | 已核对 high_precision_reverse_node.cpp：仅 >0 时进入进度停滞分支，当前源码配置关闭该分支。 |
@@ -278,7 +278,7 @@ raw_vehicle_cmd_converter.param.yaml 在 autoware.launch.xml 中作为 simulator
 | arrival_check_angle_deg=1° | 航向到达容差；此处用度，倒车 goal.yaw_tolerance 用弧度。 |
 | arrival_check_duration=1.0 s | 条件持续时间，影响正式到达上报时刻。 |
 
-goal_planner 的 0.1 m、倒车控制的 0.02 m 与上述目标系判据处于不同环节，不能当作唯一的全系统到达阈值。
+goal_planner 的 0.1 m、倒车控制的 0.08 m 与上述目标系判据处于不同环节，不能当作唯一的全系统到达阈值。
 
 ## 补充：雷达设备与后方图像预警
 

@@ -28,6 +28,10 @@ public:
     // 连接服务端，如果连接成功返回true否则返回false (支持指定最大重试次数与单次超时时间)
     bool connect_server(int max_retries = 10, std::chrono::seconds timeout = 2s);
 
+    // 非阻塞/短超时检测充电服务端是否在线（无硬件纯话题测试时不打印刷屏报错）
+    bool is_service_ready() const;
+    bool wait_for_service_ready(std::chrono::milliseconds timeout) const;
+
     // 发送数据
     rclcpp::Client<BatteryControl>::FutureAndRequestId send_request(int charging);
 

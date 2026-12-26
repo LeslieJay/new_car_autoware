@@ -71,12 +71,18 @@ void OrderListener::set_msg_state(const AGVState& new_msg_state){
     // 尝试获取互斥锁,离开作用域时，会自动调用unlock()释放互斥锁
     std::lock_guard<std::recursive_mutex> lock(data_mutex_);
     
-    // 更新内部的msg_state
+    // 更新内部的msg_state，并同步 released_action_size
     msg_state = new_msg_state;
+    released_action_size = static_cast<int>(msg_state.action_states.size());
 }
 
 void OrderListener::set_data_publish(std::shared_ptr<AGVDataPublish> data_publish){
     data_publish_ = data_publish;
+}
+
+void OrderListener::set_on_new_order_callback(std::function<void()> callback){
+    std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    on_new_order_cb_ = std::move(callback);
 }
 
 // 从MQTT消息同步数据（用于纯MQTT模式）
@@ -166,13 +172,9 @@ void OrderListener::add_or_update_action_state(const ActionStates& action_state)
             break;
         }
     }
-    // 如果是充电类动作 (start_charge / stop_charge / CHARGE / charge)，无论 action_id 是否一致，
-    // 若订单中已存在 CHARGE 动作，则保留原 action_id 与 action_type("CHARGE")，仅更新其 action_status；
-    // 仅在无订单 CHARGE 动作（独立即时充电指令）时才替换为即时动作条目
-    if (!found && (action_state.action_type == "start_charge" ||
-                   action_state.action_type == "stop_charge" ||
-                   action_state.action_type == "CHARGE" ||
-                   action_state.action_type == "charge")) {
+    // 若订单中已存在 CHARGE 动作，严禁使用 start_charge / stop_charge 覆盖原 action_id 与 action_type；
+    // 仅针对独立即时充电指令（start_charge / stop_charge）进行就地更新，杜绝动作列表无限膨胀
+    if (!found && (action_state.action_type == "CHARGE" || action_state.action_type == "charge")) {
         for (auto & act : msg_state.action_states) {
             if (act.action_type == "CHARGE" || act.action_type == "charge") {
                 act.action_status = action_state.action_status;
@@ -180,14 +182,15 @@ void OrderListener::add_or_update_action_state(const ActionStates& action_state)
                 break;
             }
         }
-        if (!found) {
-            for (auto & act : msg_state.action_states) {
-                if (act.action_type == "start_charge" ||
-                    act.action_type == "stop_charge") {
-                    act = action_state;
-                    found = true;
-                    break;
-                }
+    }
+    if (!found && (action_state.action_type == "start_charge" ||
+                   action_state.action_type == "stop_charge")) {
+        for (auto & act : msg_state.action_states) {
+            if (act.action_type == "start_charge" ||
+                act.action_type == "stop_charge") {
+                act = action_state;
+                found = true;
+                break;
             }
         }
     }
@@ -218,6 +221,16 @@ bool OrderListener::has_active_charge_action() {
         if ((act.action_type == "CHARGE" || act.action_type == "charge") &&
             act.action_status != "FINISHED" &&
             act.action_status != "FAILED") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OrderListener::has_charge_action() {
+    std::lock_guard<std::recursive_mutex> lock(data_mutex_);
+    for (const auto & act : msg_state.action_states) {
+        if (act.action_type == "CHARGE" || act.action_type == "charge") {
             return true;
         }
     }
@@ -300,6 +313,9 @@ void OrderListener::order_callback(const AGVOrder &msg){
 
         // 检查是否为新订单，若 order_id 发生变化或者当前小车处于空闲/未激活订单状态(!get_order)，则必须清空旧任务及历史动作数据
         if (msg_state.order_id != msg.order_id || !get_order) {
+            if (on_new_order_cb_) {
+                on_new_order_cb_();
+            }
             OrderFinished();
             msg_state.action_states.clear();
             released_action_size = 0;
@@ -515,7 +531,11 @@ void OrderListener::order_callback(const AGVOrder &msg){
             one_action_state.action_id = msg.edges[i].actions[j].action_id;
             one_action_state.action_type = msg.edges[i].actions[j].action_type;
             one_action_state.action_status = "INITIALIZING";
-            one_action_state.action_description = std::to_string(msg.edges[i].actions[j].action_parameters[0].value.number_value);
+            if (msg.edges[i].actions[j].action_parameters.size() > 0) {
+                one_action_state.action_description = std::to_string(msg.edges[i].actions[j].action_parameters[0].value.number_value);
+            } else {
+                one_action_state.action_description = "";
+            }
             one_action_state.blocking_type = msg.edges[i].actions[j].blocking_type;
             msg_state.action_states.push_back(one_action_state);
 

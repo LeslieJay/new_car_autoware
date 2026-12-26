@@ -148,9 +148,9 @@ NodeStatus IdleStateBehaviors::tick()
 
 void IdleStateBehaviors::OnInitSuccess(){
 
-    // 检查是否有空闲态收到的取消任务指令
+    // 检查是否有空闲态收到的取消任务指令（若已有活跃订单，交由运行态处理，不在空闲态提前消费）
     InterruptOrderMessage interrupt_order = instant_action_listener->get_interrupt_order_message();
-    if (interrupt_order.action_type == "cancelOrder" && interrupt_order.action_status == "WAITING") {
+    if (!order_listener->get_order && interrupt_order.action_type == "cancelOrder" && interrupt_order.action_status == "WAITING") {
         RCLCPP_INFO(rclcpp::get_logger("agv_to_rcs_main"), "Idle: 空闲状态下收到cancelOrder，无运行中任务，直接完成该指令并反馈RCS");
         instant_action_listener->update_interrupt_order_message_status("FINISHED");
 

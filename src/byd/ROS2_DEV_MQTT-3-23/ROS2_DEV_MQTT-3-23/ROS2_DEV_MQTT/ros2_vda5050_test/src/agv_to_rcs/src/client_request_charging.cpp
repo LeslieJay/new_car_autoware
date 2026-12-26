@@ -60,6 +60,17 @@ bool RequestChargingClient::connect_server(int max_retries, std::chrono::seconds
     return true;
 }
 
+bool RequestChargingClient::is_service_ready() const {
+    return client_ && client_->service_is_ready();
+}
+
+bool RequestChargingClient::wait_for_service_ready(std::chrono::milliseconds timeout) const {
+    if (!client_) {
+        return false;
+    }
+    return client_->wait_for_service(timeout);
+}
+
 
 /*****************************************************************************************
 * @brief:      客户端发送数据到服务端

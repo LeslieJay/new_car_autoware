@@ -46,6 +46,11 @@
           "description": "Connection dilation radius for footprint in meters.",
           "default": "0.5"
         },
+        "footprint_erode_radius": {
+          "type": "number",
+          "description": "Erosion radius applied after dilation (before hull clipping) to reduce concave boundary bloat in meters.",
+          "default": "0.0"
+        },
         "footprint_min_extent": {
           "type": "number",
           "description": "Minimum extent of object to attempt concave footprint in meters.",

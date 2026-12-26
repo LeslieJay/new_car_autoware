@@ -189,6 +189,9 @@ void notifyGGA()
 CanReceiver::CanReceiver(std::shared_ptr<rclcpp::Node> node) : node_(node), running_(false)
 {
   auto can_node = std::dynamic_pointer_cast<CanNode>(node_);
+  if (can_node && !can_node->getRawLogBasename().empty()) {
+    raw_log_basename_ = can_node->getRawLogBasename();
+  }
 
   rclcpp::QoS qos(rclcpp::KeepLast(10));
   qos.best_effort();
@@ -235,52 +238,71 @@ bool CanReceiver::initRawLogging()
     const std::string dir = raw_log_basename_.substr(0, slash);
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
+    if (ec) {
+      RCLCPP_ERROR(
+        node_->get_logger(), "无法创建日志目录 %s: %s", dir.c_str(), ec.message().c_str());
+      return false;
+    }
   }
 
-  std::string filename = raw_log_basename_ + ".log";
-  std::ifstream infile(filename);
-  std::vector<std::string> lines;
+  const std::string filename = raw_log_basename_ + ".log";
+  const std::string old_filename = raw_log_basename_ + ".log.old";
+  std::ifstream infile(filename, std::ios::binary);
 
   if (infile.is_open()) {
-    std::string line;
-    while (std::getline(infile, line)) {
-      lines.push_back(line);
+    size_t line_count = 0;
+    std::vector<char> buffer(64 * 1024);
+    while (infile) {
+      infile.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      const auto bytes_read = infile.gcount();
+      if (bytes_read <= 0) {
+        break;
+      }
+      for (std::streamsize i = 0; i < bytes_read; ++i) {
+        if (buffer[static_cast<size_t>(i)] == '\n') {
+          ++line_count;
+          if (line_count >= static_cast<size_t>(MAX_LOG_LINES)) {
+            break;
+          }
+        }
+      }
+      if (line_count >= static_cast<size_t>(MAX_LOG_LINES)) {
+        break;
+      }
     }
     infile.close();
 
-    RCLCPP_INFO(node_->get_logger(), "已有日志 %zu 行", lines.size());
-
-    if (lines.size() >= static_cast<size_t>(MAX_LOG_LINES)) {
-      std::ofstream truncate_file(filename, std::ios::out | std::ios::trunc);
-      if (!truncate_file.is_open()) {
-        RCLCPP_ERROR(node_->get_logger(), "日志清理失败");
-        return false;
+    if (line_count >= static_cast<size_t>(MAX_LOG_LINES)) {
+      if (std::rename(filename.c_str(), old_filename.c_str()) != 0) {
+        RCLCPP_WARN(
+          node_->get_logger(), "日志轮转重命名失败 (%s -> %s)，改为直接清空",
+          filename.c_str(), old_filename.c_str());
+        raw_log_file_.open(filename, std::ios::out | std::ios::trunc);
+      } else {
+        RCLCPP_WARN(
+          node_->get_logger(), "日志达到%d行，已轮转至 %s 并新建日志文件",
+          MAX_LOG_LINES, old_filename.c_str());
+        raw_log_file_.open(filename, std::ios::out | std::ios::trunc);
       }
-      for (size_t i = TRIM_LINES; i < lines.size(); ++i) {
-        truncate_file << lines[i] << "\n";
-      }
-      truncate_file.close();
-      current_log_lines_ = static_cast<int>(lines.size() - TRIM_LINES);
-      RCLCPP_WARN(
-        node_->get_logger(), "日志超过%d行，删除前%d行，剩余%d行", MAX_LOG_LINES, TRIM_LINES,
-        current_log_lines_.load());
+      current_log_lines_ = 0;
     } else {
-      current_log_lines_ = static_cast<int>(lines.size());
+      RCLCPP_INFO(node_->get_logger(), "已有日志 %zu 行", line_count);
+      current_log_lines_ = static_cast<int>(line_count);
+      raw_log_file_.open(filename, std::ios::out | std::ios::app);
     }
   } else {
-    std::ofstream create_file(filename, std::ios::out);
-    if (!create_file.is_open()) {
+    raw_log_file_.open(filename, std::ios::out | std::ios::app);
+    if (!raw_log_file_.is_open()) {
       RCLCPP_ERROR(node_->get_logger(), "无法创建日志文件 %s", filename.c_str());
       return false;
     }
-    create_file.close();
     current_log_lines_ = 0;
     RCLCPP_INFO(node_->get_logger(), "创建新日志文件 %s", filename.c_str());
+    return true;
   }
 
-  raw_log_file_.open(filename, std::ios::out | std::ios::app);
   if (!raw_log_file_.is_open()) {
-    RCLCPP_ERROR(node_->get_logger(), "打开日志失败");
+    RCLCPP_ERROR(node_->get_logger(), "打开日志失败: %s", filename.c_str());
     return false;
   }
   return true;

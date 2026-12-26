@@ -220,15 +220,14 @@ void LaserRunningStateBehaviors::autoware_state_callback(const autoware_system_m
                 is_final_goal = (target_idx == static_cast<int>(order_messages_.node_size - 1));
             }
         }
-        const double arrival_dist_limit = std::max(1.0, agv_config.skip_navigation_distance_threshold);
-        // 只有当车辆到达了即满足先有的到达判定条件，收到状态6且误差在允许范围内的时候，才算到达
-        if (dist > arrival_dist_limit) {
+        // 只有当车辆到达了即满足先有的到达判定条件，收到状态6且误差小于1m的时候，才算到达
+        if (dist > 1.0) {
             if (node_) {
                 RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> %.2fm)，判定为未到达，忽略！", target_idx, dist, arrival_dist_limit);
+                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> 1.0m)，判定为未到达，忽略！", target_idx, dist);
             } else {
                 RCLCPP_WARN(rclcpp::get_logger("rclcpp"),
-                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> %.2fm)，判定为未到达，忽略！", target_idx, dist, arrival_dist_limit);
+                    "收到 /byd/autoware/state: 6，但物理距离当前目标[索引: %d] %.2fm (> 1.0m)，判定为未到达，忽略！", target_idx, dist);
             }
             current_autoware_state_ = 0;
             return;
@@ -357,10 +356,6 @@ NodeStatus LaserRunningStateBehaviors::tick()
             "新任务开始执行，检测到空闲态残留的历史打断指令 [ID: %s]，将其置为已完成，防止误取消新任务！",
             pending_interrupt.action_id.c_str());
         instant_action_listener->update_interrupt_order_message_status("FINISHED");
-    }
-    if (instant_action_listener) {
-        instant_action_listener->clear_start_charge_latched();
-        instant_action_listener->clear_stop_charge_latched();
     }
     // 主逻辑
     // 根据can传来的是否有货的消息，更新是否载货
@@ -624,29 +619,11 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                 agv_driver_control->setPostion(goal_points_to_driver);
                 agv_driver_control->setForward(forward);
                 current_autoware_state_ = 0; // 下发新目标点前，清空旧的 state=6
+                target_arrived_ = false;
+                agv_driver_control->set_flag_finish(false);
                 active_target_index_ = static_cast<int>(point_index);
                 is_forward_goal_ = forward;
-
-                const double dist_to_goal = std::hypot(
-                    one_point.x - current_pose_.current_x,
-                    one_point.y - current_pose_.current_y);
-                if (agv_config.skip_navigation_distance_threshold > 0.0 &&
-                    dist_to_goal < agv_config.skip_navigation_distance_threshold) {
-                    RCLCPP_INFO(
-                        rclcpp::get_logger("rclcpp"),
-                        "【阈值内直接到达】当前坐标(%.3f, %.3f)与目标点[索引:%zu](%.3f, %.3f)平面距离 %.3fm < 阈值 %.3fm (命令:%s)，不向底层发送请求，直接按已到达继续处理！",
-                        current_pose_.current_x, current_pose_.current_y,
-                        point_index, one_point.x, one_point.y,
-                        dist_to_goal, agv_config.skip_navigation_distance_threshold,
-                        forward ? "前进" : "后退");
-                    agv_driver_control->mark_arrived_without_dispatch();
-                    target_arrived_ = true;
-                    drive_state = true;
-                } else {
-                    target_arrived_ = false;
-                    agv_driver_control->set_flag_finish(false);
-                    drive_state = agv_driver_control->control();
-                }
+                drive_state = agv_driver_control->control();
 
                 // 目标一旦下发，立刻将 INITIALIZING 切换为 RUNNING，防止段间切换或未收到 state 前仍停留在 INITIALIZING
                 bool switched_to_running = false;
@@ -774,14 +751,13 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                     dist = std::hypot(dx, dy);
                 }
 
-                // 4. 到达判定：收到状态6（或已锁存到达信号，或底层服务端已确认到达），且物理误差在阈值允许范围内时判定到达
+                // 4. 到达判定：收到状态6（或已锁存到达信号，或底层服务端已确认到达），且物理误差小于1m时判定到达
                 bool server_finished = agv_driver_control->get_flag_finish();
-                const double arrival_dist_limit = std::max(1.0, agv_config.skip_navigation_distance_threshold);
-                if ((target_arrived_.load() || current_autoware_state_ == 6 || server_finished) && dist <= arrival_dist_limit)
+                if ((target_arrived_.load() || current_autoware_state_ == 6 || server_finished) && dist <= 1.0)
                 {
                     RCLCPP_INFO(rclcpp::get_logger("rclcpp"),
-                        "【到达判定】成功到达目标点！state=%d, target_arrived=%d, server_finished=%d, dist=%.3fm <= %.2fm",
-                        current_autoware_state_.load(), target_arrived_.load() ? 1 : 0, server_finished ? 1 : 0, dist, arrival_dist_limit);
+                        "【到达判定】成功到达目标点！state=%d, target_arrived=%d, server_finished=%d, dist=%.3fm <= 1.0m",
+                        current_autoware_state_.load(), target_arrived_.load() ? 1 : 0, server_finished ? 1 : 0, dist);
                     target_arrived_ = true;
                     active_target_index_ = -1;
                     break;
@@ -971,10 +947,10 @@ void LaserRunningStateBehaviors::OnReceiveOrder(){
                     break;
                 }
 
-                if(actionID > -1) // 表示有要做的动作
+                if(actionID > -1 && actionID < static_cast<int>(order_messages_.msg_state.action_states.size())) // 表示有要做的动作
                 {
                     order_messages_.msg_state.action_states[actionID].action_status = "FINISHED";
-                    // 挂钩动作到位完成时，更新 last_node_id 为命令中的最后一个点
+                    // 动作到位完成时，更新 last_node_id 为命令中的最后一个点
                     if (!order_messages_.msg_state.node_states.empty()) {
                         order_messages_.msg_state.last_node_id = order_messages_.msg_state.node_states.back().node_id;
                         order_messages_.msg_state.last_node_sequence_id = order_messages_.msg_state.node_states.back().sequence_id;
@@ -1210,7 +1186,7 @@ bool LaserRunningStateBehaviors::data_updates(){
         std::string previous_order_id = order_messages_.msg_state.order_id;
         for(size_t i = 0; i < order_messages_.msg_state.action_states.size(); i++) {
             const auto & st = order_messages_.msg_state.action_states[i].action_status;
-            if(st == "FINISHED" || st == "RUNNING" || st == "CHARGE" || st == "FAILED") {
+            if(st == "FINISHED" || st == "RUNNING" || st == "FAILED") {
                 preserved_action_states[order_messages_.msg_state.action_states[i].action_id] = st;
                 std::cout << "🔄 记录当前订单动作状态(" << st << "): " << order_messages_.msg_state.action_states[i].action_id << std::endl;
             }
@@ -1576,32 +1552,75 @@ bool LaserRunningStateBehaviors::handle_cancel_order()
             execute_action_->agv_fork_control->cancel();
         }
 
-        // 3. 上报 RUNNING 状态给 RCS
-        instant_action_listener->update_interrupt_order_message_status("RUNNING");
-        interrupt_order_message_.action_status = "RUNNING";
-
-        ActionStates one_action_state;
-        one_action_state.action_id          = interrupt_order_message_.action_id;
-        one_action_state.action_type        = interrupt_order_message_.action_type;
-        one_action_state.action_status      = interrupt_order_message_.action_status;
-        one_action_state.action_description = interrupt_order_message_.action_description;
-        order_messages_.msg_state.action_states.push_back(one_action_state);
-
-        order_listener->set_msg_state(order_messages_.msg_state);
-        agv_data_publish_->state_timer_callback();
-
-        // 4. 上报 FINISHED 状态给 RCS
-        instant_action_listener->update_interrupt_order_message_status("FINISHED");
-        interrupt_order_message_.action_status = "FINISHED";
-        for (auto & act : order_messages_.msg_state.action_states) {
-            if (act.action_status != "FINISHED") {
-                act.action_status = "FINISHED";
+        // 检查当前订单是否包含充电动作（CHARGE / charge）
+        bool is_charge_order = false;
+        for (const auto & act : order_messages_.msg_state.action_states) {
+            if (act.action_type == "CHARGE" || act.action_type == "charge") {
+                is_charge_order = true;
+                break;
             }
         }
-        order_listener->set_msg_state(order_messages_.msg_state);
-        agv_data_publish_->state_timer_callback();
+
+        if (is_charge_order) {
+            // 充电任务取消：将原 CHARGE 动作置为 FINISHED，同时在 action_states 末尾追加 CHARGE(FINISHED) 条目
+            instant_action_listener->update_interrupt_order_message_status("FINISHED");
+            interrupt_order_message_.action_status = "FINISHED";
+            for (auto & act : order_messages_.msg_state.action_states) {
+                if (act.action_status != "FINISHED") {
+                    act.action_status = "FINISHED";
+                }
+            }
+
+            ActionStates one_action_state;
+            one_action_state.action_id          = interrupt_order_message_.action_id;
+            one_action_state.action_type        = "CHARGE";
+            one_action_state.action_status      = "FINISHED";
+            one_action_state.action_description = interrupt_order_message_.action_description;
+            one_action_state.blocking_type      = interrupt_order_message_.blocking_type;
+            order_messages_.msg_state.action_states.push_back(one_action_state);
+
+            if (agv_data_publish_) {
+                agv_data_publish_->set_force_charging_false(true);
+            }
+            order_listener->set_msg_state(order_messages_.msg_state);
+            if (agv_data_publish_) {
+                agv_data_publish_->state_timer_callback();
+            }
+        } else {
+            // 3. 上报 RUNNING 状态给 RCS
+            instant_action_listener->update_interrupt_order_message_status("RUNNING");
+            interrupt_order_message_.action_status = "RUNNING";
+
+            ActionStates one_action_state;
+            one_action_state.action_id          = interrupt_order_message_.action_id;
+            one_action_state.action_type        = interrupt_order_message_.action_type;
+            one_action_state.action_status      = interrupt_order_message_.action_status;
+            one_action_state.action_description = interrupt_order_message_.action_description;
+            one_action_state.blocking_type      = interrupt_order_message_.blocking_type;
+            order_messages_.msg_state.action_states.push_back(one_action_state);
+
+            order_listener->set_msg_state(order_messages_.msg_state);
+            agv_data_publish_->state_timer_callback();
+
+            // 4. 上报 FINISHED 状态给 RCS
+            instant_action_listener->update_interrupt_order_message_status("FINISHED");
+            interrupt_order_message_.action_status = "FINISHED";
+            for (auto & act : order_messages_.msg_state.action_states) {
+                if (act.action_status != "FINISHED") {
+                    act.action_status = "FINISHED";
+                }
+            }
+            order_listener->set_msg_state(order_messages_.msg_state);
+            agv_data_publish_->state_timer_callback();
+        }
 
         // 5. 状态清理与复位
+        if (execute_action_) {
+            execute_action_->init_flag();
+        }
+        if (instant_action_listener) {
+            instant_action_listener->clear_charge_latches();
+        }
         last_instant_action_order_id = instant_action_messages_.last_instant_action_order_id;
         if(execute_action_->get_loading() == true)
         {
@@ -1700,27 +1719,8 @@ void LaserRunningStateBehaviors::handle_pause(bool navigation, bool fork)
                 // 根据参数恢复相应的任务
                 if(navigation)
                 {
-                    double resume_dist = 999.0;
-                    if (!goal_points_to_driver.empty()) {
-                        const auto & target_pt = goal_points_to_driver.back();
-                        CurrentPose cur = current_pose_listener ? current_pose_listener->get_current_pose() : current_pose_;
-                        resume_dist = std::hypot(target_pt.x - cur.current_x, target_pt.y - cur.current_y);
-                    }
-                    if (order_listener && order_listener->get_order &&
-                        agv_config.skip_navigation_distance_threshold > 0.0 &&
-                        resume_dist < agv_config.skip_navigation_distance_threshold) {
-                        RCLCPP_INFO(
-                            rclcpp::get_logger("rclcpp"),
-                            "【取消暂停-阈值内直接到达】当前坐标与目标点平面距离 %.3fm < 阈值 %.3fm (命令:%s)，不向底层重发请求，直接按已到达继续处理！",
-                            resume_dist, agv_config.skip_navigation_distance_threshold,
-                            is_forward_goal_ ? "前进" : "后退");
-                        agv_driver_control->mark_arrived_without_dispatch();
-                        target_arrived_ = true;
-                        restored_drive_state_ = true;
-                    } else {
-                        restored_drive_state_ = agv_driver_control->control();
-                        std::cout << "取消暂停。已恢复导航任务！" << std::endl;
-                    }
+                    restored_drive_state_ = agv_driver_control->control();
+                    std::cout << "取消暂停。已恢复导航任务！" << std::endl;
                 }
                 
                 if(need_pause_fork)
@@ -2029,18 +2029,26 @@ void QRRunningStateBehaviors::OnReceiveOrder(){
             interrupt_order_message_ = instant_action_listener->get_interrupt_order_message();
             if(interrupt_order_message_.action_type == "cancelOrder" && (interrupt_order_message_.action_status == "WAITING" || interrupt_order_message_.action_status == "RUNNING")) // 表明现在要取消任务
             {
+                bool is_charge_order = false;
+                for (const auto & act : order_messages_.msg_state.action_states) {
+                    if (act.action_type == "CHARGE" || act.action_type == "charge") {
+                        is_charge_order = true;
+                        break;
+                    }
+                }
 
                 if(interrupt_order_message_.action_status == "WAITING")
                 {
                     ActionStates one_action_state;
                     one_action_state.action_id          = interrupt_order_message_.action_id;
-                    one_action_state.action_type        = interrupt_order_message_.action_type;
+                    one_action_state.action_type        = is_charge_order ? "CHARGE" : interrupt_order_message_.action_type;
                     one_action_state.action_status      = interrupt_order_message_.action_status;
                     one_action_state.action_description = interrupt_order_message_.action_description;
+                    one_action_state.blocking_type      = interrupt_order_message_.blocking_type;
                     order_messages_.msg_state.action_states.push_back(one_action_state);
                 }
 
-                if(point_index < static_cast<size_t>(order_messages_.node_size-1)) // 如果当前点不是最后一个点
+                if(!is_charge_order && point_index < static_cast<size_t>(order_messages_.node_size-1)) // 如果当前点不是最后一个点
                 {
                     instant_action_listener->update_interrupt_order_message_status("RUNNING");
                     interrupt_order_message_.action_status = "RUNNING";
@@ -2049,6 +2057,11 @@ void QRRunningStateBehaviors::OnReceiveOrder(){
                 {
                     instant_action_listener->update_interrupt_order_message_status("FINISHED");
                     interrupt_order_message_.action_status = "FINISHED";
+                    for (auto & act : order_messages_.msg_state.action_states) {
+                        if (act.action_status != "FINISHED") {
+                            act.action_status = "FINISHED";
+                        }
+                    }
                     RCLCPP_INFO(rclcpp::get_logger("rclcpp"), "任务已取消，进行数据清零！");
                 }
 
@@ -2063,7 +2076,7 @@ void QRRunningStateBehaviors::OnReceiveOrder(){
                 // 已完成取消任务指令，接下来进入空闲状态，等待调度系统发来新的指令
                 last_instant_action_order_id = instant_action_messages_.last_instant_action_order_id;
 
-                if(point_index == static_cast<size_t>(order_messages_.node_size-1)) // 如果走完当前任务，则退出
+                if(is_charge_order || point_index == static_cast<size_t>(order_messages_.node_size-1)) // 如果走完当前任务或取消充电任务，则退出
                 {
                     order_listener->OrderFinished();
                     if_reach_point = true;

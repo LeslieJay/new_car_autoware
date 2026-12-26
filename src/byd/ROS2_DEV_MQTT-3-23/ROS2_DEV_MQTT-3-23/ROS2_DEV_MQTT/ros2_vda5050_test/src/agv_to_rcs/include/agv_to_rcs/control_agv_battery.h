@@ -38,12 +38,12 @@ public:
     * @date:       2024-12-XX
     * @version:    V1.0
     ******************************************************************************************/
-    // 设置充电任务完成标志
     void set_flag_finish(bool flag);
-
+    
 private:
     bool isCancelRequested() const;
-    bool waitForServiceInterruptible(int max_wait_seconds);
+    bool isStopChargeRequested() const;
+    bool waitForServiceInterruptible(int max_wait_ms);
     bool performStopCharge(bool allow_cancel_abort);
 
     std::shared_ptr<BatteryListener> battery_listener_;

@@ -67,7 +67,7 @@ ros2 service call /agv_high_precision_reverse_controller/cancel std_srvs/srv/Tri
 
 ## 精度前提和标定顺序
 
-当前倒车控制器到位阈值为 2 cm 和 1°。`/byd/autoware/state` 另使用目标系纵向、横向各 2 cm，航向 1°，并要求停车保持 1 s；这不是整车绝对精度承诺。最终精度同时受定位噪声、
+当前倒车控制器到位阈值为 8 cm 和 5°，停车速度阈值为 0.001 m/s；50 Hz 下连续满足 50 个周期后确认到位（约 1 s）。`/byd/autoware/state` 另使用目标系纵向、横向各 2 cm，航向 1°，并要求停车保持 1 s；这不是整车绝对精度承诺。最终精度同时受定位噪声、
 `base_link`/后轴参考点、轴距、转角零位、执行器迟滞、地面打滑和控制链路时延限制。实车应按以下
 顺序标定：
 

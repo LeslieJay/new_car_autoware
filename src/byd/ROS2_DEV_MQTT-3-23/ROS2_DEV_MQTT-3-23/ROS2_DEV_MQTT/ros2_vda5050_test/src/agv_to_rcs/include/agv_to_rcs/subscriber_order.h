@@ -16,6 +16,7 @@
 # include "vda5050_interfaces/msg/action_states.hpp"
 # include "agv_config.h"
 # include <queue>
+# include <functional>
 
 using vda5050_interfaces::msg::AGVOrder;
 using vda5050_interfaces::msg::AGVState;
@@ -42,6 +43,9 @@ public:
     // 设置状态发布方指针
     void set_data_publish(std::shared_ptr<AGVDataPublish> data_publish);
 
+    // 设置收到新订单时的回调（用于清理上一轮遗留的即时充电锁存标志）
+    void set_on_new_order_callback(std::function<void()> callback);
+
     // 从MQTT消息同步数据（用于纯MQTT模式）
     void update_from_mqtt(const AGVOrder &mqtt_order_messages);
 
@@ -60,8 +64,11 @@ public:
     // 将所有充电相关动作（start_charge, stop_charge, CHARGE）的状态转化为 FINISHED（线程安全）
     void finish_charge_actions();
 
-    // 判断当前是否有未完成的订单级 CHARGE 动作（线程安全）
+    // 判断当前是否存在未完成的订单级 CHARGE 动作（线程安全）
     bool has_active_charge_action();
+
+    // 判断当前是否存在订单级 CHARGE 动作（包含已完成，线程安全）
+    bool has_charge_action();
 
     // 仅更新订单级 CHARGE 动作的 action_status，保留原有 action_id 与 action_type（线程安全）
     bool update_charge_action_status(const std::string& to_status);
@@ -127,6 +134,7 @@ private:
 
     std::shared_ptr<rclcpp::Node> node_;
     std::shared_ptr<AGVDataPublish> data_publish_;
+    std::function<void()> on_new_order_cb_;
 
 };
 # endif

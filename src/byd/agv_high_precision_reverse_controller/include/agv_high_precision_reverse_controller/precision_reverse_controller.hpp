@@ -82,9 +82,9 @@ struct ControllerParameters
   double speed_ki{0.20};
   double integral_limit{0.50};
 
-  double goal_distance_tolerance{0.020};
-  double goal_yaw_tolerance{0.017453292519943295};
-  double stop_speed_tolerance{0.025};
+  double goal_distance_tolerance{0.080};
+  double goal_yaw_tolerance{0.08726646259971647};
+  double stop_speed_tolerance{0.001};
   double overshoot_tolerance{0.040};
   double max_lateral_error{0.40};
   double max_heading_error{0.60};

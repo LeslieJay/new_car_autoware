@@ -14,3 +14,4 @@ gnome-terminal --tab -- bash -c "cd /home/nvidia/autoware && source install/setu
 gnome-terminal --tab -- bash -c "cd /home/nvidia/autoware && source install/setup.bash && mosquitto_sub -h 202.103.149.205 -p 1883 -u 'root' -P 'Root1234#$' -t 'uagv/v1/BYD/qaa0002/order' -q 1 -v; exec bash"
 gnome-terminal --tab -- bash -c "cd /home/nvidia/autoware && source install/setup.bash && mosquitto_sub -h 202.103.149.205 -p 1883 -u 'root' -P 'Root1234#$' -t 'uagv/v1/BYD/qaa0002/instantActions' -q 1 -v; exec bash"
 gnome-terminal --tab -- bash -c "cd /home/nvidia/autoware && source install/setup.bash && mosquitto_sub -h 202.103.149.205 -p 1883 -u 'root' -P 'Root1234#$' -t 'uagv/v1/BYD/qaa0002/state' -q 1 -v; exec bash"
+gnome-terminal --tab -- bash -c "cd /home/nvidia/autoware && source install/setup.bash && ros2 topic echo /byd/autoware/state; exec bash"

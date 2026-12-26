@@ -22,7 +22,7 @@ CanNode::CanNode() : Node("can_six_node")
   this->declare_parameter("bitrate1", 250000);
   this->declare_parameter("can1_use", true);
   this->declare_parameter("txqueuelen", 1000);
-  this->declare_parameter("raw_log_basename", "/tmp/rtk_canfd/rtk_canfd");
+  this->declare_parameter("raw_log_basename", "/mnt/driving_recorder/can/rtk_data");
 
   std::string default_ca;
   try {
