@@ -4,6 +4,8 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
 #include <cmath>
 #include <chrono>
 #include <cstring>
@@ -47,13 +49,19 @@ public:
     TransformPitch = this->declare_parameter("transform_pitch", 0.0);
     TransformYaw = this->declare_parameter("transform_yaw", 0.0);
 
-
+    // 构建完整的 3D 旋转平移矩阵 (ZYX: yaw * pitch * roll)
+    Eigen::AngleAxisf rollAngle(TransformRoll, Eigen::Vector3f::UnitX());
+    Eigen::AngleAxisf pitchAngle(TransformPitch, Eigen::Vector3f::UnitY());
+    Eigen::AngleAxisf yawAngle(TransformYaw, Eigen::Vector3f::UnitZ());
+    Eigen::Quaternionf q = yawAngle * pitchAngle * rollAngle;
+    affine_transform_ = Eigen::Affine3f::Identity();
+    affine_transform_.rotate(q);
+    affine_transform_.translation() << TransformX, TransformY, TransformZ;
 
     RCLCPP_INFO(this->get_logger(), "Lidar Transform Parameters:");
     RCLCPP_INFO(this->get_logger(), "  RadiusOutlierFilter: %.2f", RadiusOutlierFilter);
-    RCLCPP_INFO(this->get_logger(), "  TransformX: %.2f", TransformX);
-    RCLCPP_INFO(this->get_logger(), "  TransformY: %.2f", TransformY);
-    RCLCPP_INFO(this->get_logger(), "  TransformZ: %.2f", TransformZ);
+    RCLCPP_INFO(this->get_logger(), "  TransformX: %.4f, Y: %.4f, Z: %.4f", TransformX, TransformY, TransformZ);
+    RCLCPP_INFO(this->get_logger(), "  Roll: %.6f, Pitch: %.6f, Yaw: %.6f", TransformRoll, TransformPitch, TransformYaw);
 
 
     // 创建发布者 - 使用 SensorDataQoS (Best Effort) 以匹配 Autoware 点云订阅者的 QoS
@@ -141,14 +149,18 @@ private:
         std::memcpy(&z, source + 8, sizeof(z));
         std::memcpy(&intensity, source + 12, sizeof(intensity));
         std::memcpy(&ring, source + 16, sizeof(ring));
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+          continue;
+        }
         const float range_squared = x * x + y * y + z * z;
-        if (!(range_squared >= RadiusOutlierFilter * RadiusOutlierFilter) || std::isnan(z)) {
+        if (range_squared < RadiusOutlierFilter * RadiusOutlierFilter) {
           continue;
         }
         PointT point;
-        point.x = x + TransformX;
-        point.y = y + TransformY;
-        point.z = z + TransformZ;
+        const Eigen::Vector3f point_out = affine_transform_ * Eigen::Vector3f(x, y, z);
+        point.x = point_out.x();
+        point.y = point_out.y();
+        point.z = point_out.z();
         point.intensity = static_cast<uint8_t>(intensity);
         point.return_type = autoware::point_types::ReturnType::SINGLE_STRONGEST;
         point.channel = ring;
@@ -188,12 +200,16 @@ private:
 
     // 手动遍历，逐点复制并应用滤波
     for (const auto &p : *cloud_in) {
-      float range = sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
-      if (range >= RadiusOutlierFilter && !std::isnan(p.z)) {
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+        continue;
+      }
+      float range = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+      if (range >= RadiusOutlierFilter) {
         PointT point;
-        point.x = p.x + TransformX;
-        point.y = p.y + TransformY;
-        point.z = p.z + TransformZ;
+        const Eigen::Vector3f point_out = affine_transform_ * Eigen::Vector3f(p.x, p.y, p.z);
+        point.x = point_out.x();
+        point.y = point_out.y();
+        point.z = point_out.z();
         point.intensity = static_cast<uint8_t>(p.intensity);
         point.channel = static_cast<uint16_t>(p.ring);
         point.return_type = autoware::point_types::ReturnType::SINGLE_STRONGEST;
@@ -244,6 +260,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_filtered_;
   double RadiusOutlierFilter, TransformX, TransformY, TransformZ, TransformPitch, TransformRoll, TransformYaw;
+  Eigen::Affine3f affine_transform_;
   std::chrono::steady_clock::time_point report_start_{std::chrono::steady_clock::now()};
   size_t callback_count_{0};
   double callback_duration_ms_{0.0};
