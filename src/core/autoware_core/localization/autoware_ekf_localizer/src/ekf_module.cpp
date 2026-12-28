@@ -234,9 +234,9 @@ bool EKFModule::measurement_update_pose(
   if (pose.header.frame_id != params_.pose_frame_id) {
     warning_->warn_throttle(
       fmt::format(
-        "pose frame_id is %s, but pose_frame is set as %s. They must be same.",
-        pose.header.frame_id.c_str(), params_.pose_frame_id.c_str()),
-      2000);
+        "pose frame_id is {}, but pose_frame is set as {}. They must be same.",
+        pose.header.frame_id, params_.pose_frame_id),
+      2000, "pose_frame_id");
   }
   const Eigen::MatrixXd x_curr = kalman_filter_.getLatestX();
   DEBUG_PRINT_MAT(x_curr.transpose());
@@ -246,7 +246,7 @@ bool EKFModule::measurement_update_pose(
   /* Calculate delay step */
   double delay_time = (t_curr - pose.header.stamp).seconds() + params_.pose_additional_delay;
   if (delay_time < 0.0) {
-    warning_->warn_throttle(pose_delay_time_warning_message(delay_time), 1000);
+    warning_->warn_throttle(pose_delay_time_warning_message(delay_time), 1000, "pose_delay_time");
   }
 
   delay_time = std::max(delay_time, 0.0);
@@ -260,7 +260,7 @@ bool EKFModule::measurement_update_pose(
     warning_->warn_throttle(
       pose_delay_step_warning_message(
         pose_diag_info.delay_time, pose_diag_info.delay_time_threshold),
-      2000);
+      2000, "pose_delay_step");
     return false;
   }
 
@@ -293,8 +293,10 @@ bool EKFModule::measurement_update_pose(
   pose_diag_info.mahalanobis_distance = std::max(distance, pose_diag_info.mahalanobis_distance);
   if (distance > params_.pose_gate_dist) {
     pose_diag_info.is_passed_mahalanobis_gate = false;
-    warning_->warn_throttle(mahalanobis_warning_message(distance, params_.pose_gate_dist), 2000);
-    warning_->warn_throttle("Ignore the measurement data.", 2000);
+    warning_->warn_throttle(
+      mahalanobis_warning_message(distance, params_.pose_gate_dist) +
+        " Ignore the pose measurement data.",
+      2000, "pose_mahalanobis");
     return false;
   }
 
@@ -362,7 +364,7 @@ bool EKFModule::measurement_update_twist(
   EKFDiagnosticInfo & twist_diag_info)
 {
   if (twist.header.frame_id != "base_link") {
-    warning_->warn_throttle("twist frame_id must be base_link", 2000);
+    warning_->warn_throttle("twist frame_id must be base_link", 2000, "twist_frame_id");
   }
 
   last_angular_velocity_ = tf2::Vector3(0.0, 0.0, 0.0);
@@ -375,7 +377,8 @@ bool EKFModule::measurement_update_twist(
   /* Calculate delay step */
   double delay_time = (t_curr - twist.header.stamp).seconds() + params_.twist_additional_delay;
   if (delay_time < 0.0) {
-    warning_->warn_throttle(twist_delay_time_warning_message(delay_time), 1000);
+    warning_->warn_throttle(
+      twist_delay_time_warning_message(delay_time), 1000, "twist_delay_time");
   }
   delay_time = std::max(delay_time, 0.0);
 
@@ -388,7 +391,7 @@ bool EKFModule::measurement_update_twist(
     warning_->warn_throttle(
       twist_delay_step_warning_message(
         twist_diag_info.delay_time, twist_diag_info.delay_time_threshold),
-      2000);
+      2000, "twist_delay_step");
     return false;
   }
 
@@ -412,8 +415,10 @@ bool EKFModule::measurement_update_twist(
   twist_diag_info.mahalanobis_distance = std::max(distance, twist_diag_info.mahalanobis_distance);
   if (distance > params_.twist_gate_dist) {
     twist_diag_info.is_passed_mahalanobis_gate = false;
-    warning_->warn_throttle(mahalanobis_warning_message(distance, params_.twist_gate_dist), 2000);
-    warning_->warn_throttle("Ignore the measurement data.", 2000);
+    warning_->warn_throttle(
+      mahalanobis_warning_message(distance, params_.twist_gate_dist) +
+        " Ignore the twist measurement data.",
+      2000, "twist_mahalanobis");
     return false;
   }
 

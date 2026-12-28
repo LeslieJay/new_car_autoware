@@ -121,7 +121,7 @@ void EKFLocalizer::update_predict_frequency(const rclcpp::Time & current_time)
         ekf_dt_ = 10.0;
         warning_->warn(large_ekf_dt_waring_message(ekf_dt_));
       } else if (ekf_dt_ > static_cast<double>(params_.pose_smoothing_steps) / params_.ekf_rate) {
-        warning_->warn_throttle(too_slow_ekf_dt_waring_message(ekf_dt_), 2000);
+        warning_->warn_throttle(too_slow_ekf_dt_waring_message(ekf_dt_), 2000, "ekf_dt_slow");
       }
 
       /* Register dt and accumulate time delay */
@@ -142,14 +142,14 @@ void EKFLocalizer::timer_callback()
 
   if (!is_activated_) {
     warning_->warn_throttle(
-      "The node is not activated. Provide initial pose to pose_initializer", 2000);
+      "The node is not activated. Provide initial pose to pose_initializer", 2000, "not_activated");
     publish_diagnostics(geometry_msgs::msg::PoseStamped{}, current_time);
     return;
   }
 
   if (!is_set_initialpose_) {
     warning_->warn_throttle(
-      "Initial pose is not set. Provide initial pose to pose_initializer", 2000);
+      "Initial pose is not set. Provide initial pose to pose_initializer", 2000, "no_initialpose");
     publish_diagnostics(geometry_msgs::msg::PoseStamped{}, current_time);
     return;
   }
@@ -295,7 +295,7 @@ void EKFLocalizer::callback_pose_with_covariance(
         "[EKF] Pose queue size ({}) is exceeding max_queue_size ({}). Consider increasing "
         "max_queue_size or reducing input frequency.",
         pose_queue_.size(), pose_queue_.max_queue_size()),
-      2000);
+      2000, "pose_queue_overflow");
     pose_queue_.pop();
   }
 
@@ -323,7 +323,7 @@ void EKFLocalizer::callback_twist_with_covariance(
         "[EKF] Twist queue size ({}) is exceeding max_queue_size ({}). Consider increasing "
         "max_queue_size or reducing input frequency.",
         twist_queue_.size(), twist_queue_.max_queue_size()),
-      2000);
+      2000, "twist_queue_overflow");
     twist_queue_.pop();
   }
 
@@ -428,6 +428,35 @@ void EKFLocalizer::publish_diagnostics(
     diag_status_array.push_back(check_covariance_ellipse(
       "cov_ellipse_lateral_direction", ellipse.size_lateral_direction,
       params_.warn_ellipse_size_lateral_direction, params_.error_ellipse_size_lateral_direction));
+
+    if (pose_diag_info_.no_update_count >= params_.pose_no_update_count_threshold_warn) {
+      warning_->warn_throttle(
+        fmt::format(
+          "[EKF] Pose has not been updated for {} steps (warn={}, error={}).",
+          pose_diag_info_.no_update_count, params_.pose_no_update_count_threshold_warn,
+          params_.pose_no_update_count_threshold_error),
+        1000, "pose_no_update");
+    }
+    if (twist_diag_info_.no_update_count >= params_.twist_no_update_count_threshold_warn) {
+      warning_->warn_throttle(
+        fmt::format(
+          "[EKF] Twist has not been updated for {} steps (warn={}, error={}).",
+          twist_diag_info_.no_update_count, params_.twist_no_update_count_threshold_warn,
+          params_.twist_no_update_count_threshold_error),
+        1000, "twist_no_update");
+    }
+    if (
+      ellipse.long_radius >= params_.warn_ellipse_size ||
+      ellipse.size_lateral_direction >= params_.warn_ellipse_size_lateral_direction) {
+      warning_->warn_throttle(
+        fmt::format(
+          "[EKF] Covariance ellipse is large (long={:.3f}m [warn={:.3f}, err={:.3f}], "
+          "lateral={:.3f}m [warn={:.3f}, err={:.3f}]).",
+          ellipse.long_radius, params_.warn_ellipse_size, params_.error_ellipse_size,
+          ellipse.size_lateral_direction, params_.warn_ellipse_size_lateral_direction,
+          params_.error_ellipse_size_lateral_direction),
+        1000, "cov_ellipse");
+    }
   }
 
   diagnostic_msgs::msg::DiagnosticStatus diag_merged_status;
