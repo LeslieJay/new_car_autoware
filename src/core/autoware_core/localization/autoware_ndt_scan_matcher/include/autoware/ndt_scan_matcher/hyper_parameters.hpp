@@ -61,6 +61,8 @@ struct HyperParameters
   {
     int64_t particles_num{};
     int64_t n_startup_trials{};
+    double score_threshold_transform_probability{};
+    double score_threshold_nearest_voxel_transformation_likelihood{};
   } initial_pose_estimation{};
 
   struct Validation
@@ -130,6 +132,12 @@ public:
       node->declare_parameter<int64_t>("initial_pose_estimation.particles_num");
     initial_pose_estimation.n_startup_trials =
       node->declare_parameter<int64_t>("initial_pose_estimation.n_startup_trials");
+    initial_pose_estimation.score_threshold_transform_probability =
+      node->declare_parameter<double>(
+        "initial_pose_estimation.score_threshold_transform_probability");
+    initial_pose_estimation.score_threshold_nearest_voxel_transformation_likelihood =
+      node->declare_parameter<double>(
+        "initial_pose_estimation.score_threshold_nearest_voxel_transformation_likelihood");
 
     validation.initial_pose_timeout_sec =
       node->declare_parameter<double>("validation.initial_pose_timeout_sec");

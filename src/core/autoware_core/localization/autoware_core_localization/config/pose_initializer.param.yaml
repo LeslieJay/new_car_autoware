@@ -8,6 +8,7 @@
     stop_check_duration: 3.0 # [sec]
     pose_error_threshold: 5.0 # [m]
     pose_error_check_enabled: false # check initial pose error with gnss
+    reject_unreliable_initial_pose: false
     ekf_enabled: true
     gnss_enabled: true
     yabloc_enabled: false

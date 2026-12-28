@@ -73,6 +73,7 @@ PoseInitializer::PoseInitializer(const rclcpp::NodeOptions & options)
   if (declare_parameter<bool>("pose_error_check_enabled")) {
     pose_error_check_ = std::make_unique<PoseErrorCheckModule>(this);
   }
+  reject_unreliable_initial_pose_ = declare_parameter<bool>("reject_unreliable_initial_pose");
   logger_configure_ = std::make_unique<autoware_utils_logging::LoggerLevelConfigure>(this);
 
   change_state(State::Message::UNINITIALIZED);
@@ -211,6 +212,18 @@ void PoseInitializer::on_initialize(
           diagnostic_msgs::msg::DiagnosticStatus::ERROR, message.str());
       }
       diagnostics_pose_reliable_->publish(this->now());
+
+      if (!reliable && reject_unreliable_initial_pose_) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Initial pose estimation rejected: result is unreliable (score below threshold or not "
+          "converged).");
+        autoware_adapi_v1_msgs::msg::ResponseStatus response_status;
+        response_status.success = false;
+        response_status.code = Initialize::Service::Response::ERROR_ESTIMATION;
+        response_status.message = "Initial pose estimation is unreliable.";
+        throw response_status;
+      }
 
       pose.pose.covariance = output_pose_covariance_;
       pub_reset_->publish(pose);

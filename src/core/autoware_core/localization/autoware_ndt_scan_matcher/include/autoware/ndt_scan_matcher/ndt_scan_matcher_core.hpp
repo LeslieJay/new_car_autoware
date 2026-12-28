@@ -111,7 +111,17 @@ private:
       req,
     autoware_internal_localization_msgs::srv::PoseWithCovarianceStamped::Response::SharedPtr res);
 
-  std::tuple<geometry_msgs::msg::PoseWithCovarianceStamped, double> align_pose(
+  struct InitialPoseEstimationResult
+  {
+    geometry_msgs::msg::PoseWithCovarianceStamped pose_with_covariance;
+    double transform_probability{0.0};
+    double nearest_voxel_transformation_likelihood{0.0};
+    int iteration_num{0};
+    bool has_converged_particle{false};
+    double execution_time_ms{0.0};
+  };
+
+  InitialPoseEstimationResult align_pose(
     const geometry_msgs::msg::PoseWithCovarianceStamped & initial_pose_with_cov);
 
   void transform_sensor_measurement(

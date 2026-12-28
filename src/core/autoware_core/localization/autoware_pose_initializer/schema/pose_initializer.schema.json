@@ -52,6 +52,11 @@
           "description": "If true, check error between initial pose result and GNSS pose.",
           "default": "false"
         },
+        "reject_unreliable_initial_pose": {
+          "type": "boolean",
+          "description": "If true, reject initialization when the estimated initial pose is unreliable.",
+          "default": false
+        },
         "pose_error_threshold": {
           "type": "number",
           "description": "The error threshold between GNSS and initial pose",
@@ -112,6 +117,7 @@
         "ndt_enabled",
         "stop_check_enabled",
         "pose_error_check_enabled",
+        "reject_unreliable_initial_pose",
         "gnss_particle_covariance",
         "output_pose_covariance"
       ],
