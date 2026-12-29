@@ -27,14 +27,22 @@ struct Particle
 {
   Particle(
     const geometry_msgs::msg::Pose & a_initial_pose, const geometry_msgs::msg::Pose & a_result_pose,
-    const double a_score, const int a_iteration)
-  : initial_pose(a_initial_pose), result_pose(a_result_pose), score(a_score), iteration(a_iteration)
+    const double a_score, const double a_nearest_voxel_transformation_likelihood,
+    const int a_iteration, const bool a_converged)
+  : initial_pose(a_initial_pose),
+    result_pose(a_result_pose),
+    score(a_score),
+    nearest_voxel_transformation_likelihood(a_nearest_voxel_transformation_likelihood),
+    iteration(a_iteration),
+    converged(a_converged)
   {
   }
   geometry_msgs::msg::Pose initial_pose;
   geometry_msgs::msg::Pose result_pose;
   double score;
+  double nearest_voxel_transformation_likelihood;
   int iteration;
+  bool converged;
 };
 
 void push_debug_markers(

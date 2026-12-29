@@ -124,6 +124,10 @@ private:
   bool gnss_pose_has_timed_out(const rclcpp::Time & gnss_pose_received_time_last);
   bool ndt_pose_has_timed_out(const rclcpp::Time & ndt_pose_received_time_last);
 
+  bool compute_gnss_stddevs(
+    const geometry_msgs::msg::PoseWithCovarianceStamped & msg, double & stddev_xy,
+    double & stddev_z, double & stddev_yaw_deg) const;
+
   PoseSource pose_source_from_gnss_stddev(
     double gnss_pose_yaw_stddev_deg, double gnss_pose_stddev_z, double gnss_pose_stddev_xy) const;
 

@@ -17,6 +17,8 @@
 #include <autoware/geography_utils/height.hpp>
 #include <autoware/geography_utils/projection.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 #ifdef ROS_DISTRO_GALACTIC
@@ -96,6 +98,13 @@ void GeoPoseProjector::try_publish_geo_pose()
   }
 
   if (latest_nav_sat_fix_->header.stamp != latest_orientation_->header.stamp) {
+    const double nav_sec = rclcpp::Time(latest_nav_sat_fix_->header.stamp).seconds();
+    const double ori_sec = rclcpp::Time(latest_orientation_->header.stamp).seconds();
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 2000 /* ms */,
+      "NavSatFix and Orientation timestamp mismatch (nav_sat=%.3f s, orientation=%.3f s, "
+      "diff=%.3f s); waiting for matching timestamps.",
+      nav_sec, ori_sec, nav_sec - ori_sec);
     return;
   }
 
@@ -162,8 +171,50 @@ void GeoPoseProjector::try_publish_geo_pose()
     projected_pose.pose.pose.orientation.w = 1.0;
   }
 
-  // Set covariance based on RTK status
+  // Set covariance based on real sensor covariance if available, otherwise fallback to status
   set_covariance_by_status(projected_pose, nav_sat.status.status);
+
+  // If input NavSatFix has real known covariance, pass it through safely:
+  // only allow shrinking below status-based variance when RTK is FIXED (status == 4).
+  if (
+    nav_sat.position_covariance_type == sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_DIAGONAL_KNOWN ||
+    nav_sat.position_covariance_type == sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_KNOWN) {
+    const double cov_x = nav_sat.position_covariance[0];
+    const double cov_y = nav_sat.position_covariance[4];
+    const double cov_z = nav_sat.position_covariance[8];
+    const bool xy_valid =
+      std::isfinite(cov_x) && std::isfinite(cov_y) && cov_x > 1e-6 && cov_y > 1e-6;
+    const bool z_valid = std::isfinite(cov_z) && cov_z > 1e-6;
+    if (xy_valid) {
+      if (nav_sat.status.status == 4) {
+        projected_pose.pose.covariance[0] = cov_x;  // East / X
+        projected_pose.pose.covariance[7] = cov_y;  // North / Y
+        if (z_valid) {
+          projected_pose.pose.covariance[14] = cov_z;  // Up / Z
+        }
+      } else {
+        if (cov_x < projected_pose.pose.covariance[0] || cov_y < projected_pose.pose.covariance[7]) {
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 2000 /* ms */,
+            "NavSatFix status=%d is not FIXED, preventing small sensor variance (%.4f, %.4f) "
+            "from overriding status variance (%.4f).",
+            static_cast<int>(nav_sat.status.status), cov_x, cov_y,
+            projected_pose.pose.covariance[0]);
+        }
+        projected_pose.pose.covariance[0] = std::max(projected_pose.pose.covariance[0], cov_x);
+        projected_pose.pose.covariance[7] = std::max(projected_pose.pose.covariance[7], cov_y);
+        if (z_valid) {
+          projected_pose.pose.covariance[14] = std::max(projected_pose.pose.covariance[14], cov_z);
+        }
+      }
+    }
+  }
+
+  // If input orientation has real known rmse_rotation_z, pass it through to yaw variance
+  if (orientation.orientation.rmse_rotation_z > 1e-6f) {
+    const double yaw_std_rad = orientation.orientation.rmse_rotation_z;
+    projected_pose.pose.covariance[35] = yaw_std_rad * yaw_std_rad;
+  }
 
   pose_pub_->publish(projected_pose);
 

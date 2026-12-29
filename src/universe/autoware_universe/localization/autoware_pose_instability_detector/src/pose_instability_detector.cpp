@@ -23,7 +23,9 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -163,10 +165,18 @@ void PoseInstabilityDetector::callback_timer()
   status.name = "localization: pose_instability_detector";
   status.hardware_id = this->get_name();
   bool all_ok = true;
+  std::ostringstream failed_axes_stream;
 
   for (size_t i = 0; i < values.size(); ++i) {
     const bool ok = (std::abs(values[i]) < thresholds[i]) || !enable_validation_flags_[i];
     all_ok &= ok;
+    if (!ok) {
+      if (failed_axes_stream.tellp() > 0) {
+        failed_axes_stream << ", ";
+      }
+      failed_axes_stream << labels[i] << "=" << std::fixed << std::setprecision(4) << values[i]
+                         << "(thr=" << thresholds[i] << ")";
+    }
     diagnostic_msgs::msg::KeyValue kv;
     kv.key = labels[i] + ":validation_enabled";
     kv.value = enable_validation_flags_[i] ? "True" : "False";
@@ -183,6 +193,13 @@ void PoseInstabilityDetector::callback_timer()
   }
   status.level = (all_ok ? DiagnosticStatus::OK : DiagnosticStatus::ERROR);
   status.message = (all_ok ? "OK" : "ERROR");
+
+  if (!all_ok) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "Pose instability detected (EKF vs twist dead-reckoning mismatch): %s",
+      failed_axes_stream.str().c_str());
+  }
 
   DiagnosticArray diagnostics;
   diagnostics.header.stamp = latest_odometry_time;

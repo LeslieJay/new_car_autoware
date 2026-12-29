@@ -48,7 +48,10 @@ GyroOdometerNode::GyroOdometerNode(const rclcpp::NodeOptions & node_options)
   output_frame_(declare_parameter<std::string>("output_frame")),
   message_timeout_sec_(declare_parameter<double>("message_timeout_sec")),
   vehicle_twist_arrived_(false),
-  imu_arrived_(false)
+  imu_arrived_(false),
+  is_succeed_transform_imu_(true),
+  latest_vehicle_twist_dt_(0.0),
+  latest_imu_dt_(0.0)
 {
   transform_listener_ = std::make_shared<autoware_utils_tf::TransformListener>(this);
   logger_configure_ = std::make_unique<autoware_utils_logging::LoggerLevelConfigure>(this);
@@ -254,6 +257,14 @@ void GyroOdometerNode::publish_diagnostics()
 {
   diagnostics_->clear();
 
+  const auto now = this->now();
+  if (vehicle_twist_arrived_) {
+    latest_vehicle_twist_dt_ = std::abs((now - latest_vehicle_twist_ros_time_).seconds());
+  }
+  if (imu_arrived_) {
+    latest_imu_dt_ = std::abs((now - latest_imu_ros_time_).seconds());
+  }
+
   const auto vehicle_twist_time =
     vehicle_twist_arrived_ ? static_cast<rclcpp::Time>(latest_vehicle_twist_ros_time_).nanoseconds()
                            : std::nan("");
@@ -275,34 +286,39 @@ void GyroOdometerNode::publish_diagnostics()
   if (!vehicle_twist_arrived_) {
     const std::string message = "Twist msg has not been arrived yet.";
     diagnostics_->update_level_and_message(diagnostic_msgs::msg::DiagnosticStatus::WARN, message);
+    level = std::max(level, static_cast<uint8_t>(diagnostic_msgs::msg::DiagnosticStatus::WARN));
     log_message += message;
     log_message += "; ";
   }
   if (!imu_arrived_) {
     const std::string message = "IMU msg has not been arrived yet.";
     diagnostics_->update_level_and_message(diagnostic_msgs::msg::DiagnosticStatus::WARN, message);
+    level = std::max(level, static_cast<uint8_t>(diagnostic_msgs::msg::DiagnosticStatus::WARN));
     log_message += message;
     log_message += "; ";
   }
-  if (latest_vehicle_twist_dt_ > message_timeout_sec_) {
+  if (vehicle_twist_arrived_ && latest_vehicle_twist_dt_ > message_timeout_sec_) {
     const std::string message = fmt::format(
       "Vehicle twist msg is timeout. vehicle_twist_dt: {}[sec], tolerance {}[sec]",
       latest_vehicle_twist_dt_, message_timeout_sec_);
     diagnostics_->update_level_and_message(diagnostic_msgs::msg::DiagnosticStatus::ERROR, message);
+    level = std::max(level, static_cast<uint8_t>(diagnostic_msgs::msg::DiagnosticStatus::ERROR));
     log_message += message;
     log_message += "; ";
   }
-  if (latest_imu_dt_ > message_timeout_sec_) {
+  if (imu_arrived_ && latest_imu_dt_ > message_timeout_sec_) {
     const std::string message = fmt::format(
       "IMU msg is timeout. imu_dt: {}[sec], tolerance {}[sec]", latest_imu_dt_,
       message_timeout_sec_);
     diagnostics_->update_level_and_message(diagnostic_msgs::msg::DiagnosticStatus::ERROR, message);
+    level = std::max(level, static_cast<uint8_t>(diagnostic_msgs::msg::DiagnosticStatus::ERROR));
     log_message += message;
     log_message += "; ";
   }
-  if (!is_succeed_transform_imu_) {
+  if (vehicle_twist_arrived_ && imu_arrived_ && !is_succeed_transform_imu_) {
     const std::string message = "Please publish TF from " + output_frame_ + " to frame of IMU.";
     diagnostics_->update_level_and_message(diagnostic_msgs::msg::DiagnosticStatus::ERROR, message);
+    level = std::max(level, static_cast<uint8_t>(diagnostic_msgs::msg::DiagnosticStatus::ERROR));
     log_message += message;
     log_message += "; ";
   }
@@ -313,7 +329,7 @@ void GyroOdometerNode::publish_diagnostics()
   if (level == diagnostic_msgs::msg::DiagnosticStatus::ERROR)
     RCLCPP_ERROR_STREAM_THROTTLE(this->get_logger(), *this->get_clock(), 1000, log_message);
 
-  diagnostics_->publish(this->now());
+  diagnostics_->publish(now);
 }
 
 }  // namespace autoware::gyro_odometer

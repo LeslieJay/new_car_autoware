@@ -319,6 +319,7 @@ void NDTScanMatcher::callback_sensor_points(
     message << "skipping_publish_num exceed limit (" << skipping_publish_num << " times).";
     diagnostics_scan_points_->update_level_and_message(
       diagnostic_msgs::msg::DiagnosticStatus::WARN, message.str());
+    RCLCPP_WARN_STREAM_THROTTLE(this->get_logger(), *this->get_clock(), 1000, message.str());
   }
 
   diagnostics_scan_points_->publish(sensor_points_msg_in_sensor_frame->header.stamp);
@@ -618,6 +619,7 @@ bool NDTScanMatcher::callback_sensor_points_main(
             << " [m]).";
     diagnostics_scan_points_->update_level_and_message(
       diagnostic_msgs::msg::DiagnosticStatus::WARN, message.str());
+    RCLCPP_WARN_STREAM_THROTTLE(this->get_logger(), *this->get_clock(), 1000, message.str());
   }
 
   // check execution_time
@@ -631,6 +633,7 @@ bool NDTScanMatcher::callback_sensor_points_main(
     message << "NDT exe time is too long (took " << exe_time << " [ms]).";
     diagnostics_scan_points_->update_level_and_message(
       diagnostic_msgs::msg::DiagnosticStatus::WARN, message.str());
+    RCLCPP_WARN_STREAM_THROTTLE(this->get_logger(), *this->get_clock(), 1000, message.str());
   }
 
   // publish
@@ -1062,23 +1065,55 @@ void NDTScanMatcher::service_ndt_align_main(
   }
 
   // estimate initial pose
-  const auto [pose_with_covariance, score] = align_pose(initial_pose_msg_in_map_frame);
+  const InitialPoseEstimationResult align_result = align_pose(initial_pose_msg_in_map_frame);
 
   // check reliability of initial pose result
-  res->reliable =
-    (param_.score_estimation.converged_param_nearest_voxel_transformation_likelihood < score);
+  const bool is_tp_ok =
+    (align_result.transform_probability >
+     param_.initial_pose_estimation.score_threshold_transform_probability);
+  const bool is_nvtl_ok =
+    (align_result.nearest_voxel_transformation_likelihood >
+     param_.initial_pose_estimation.score_threshold_nearest_voxel_transformation_likelihood);
+  res->reliable = align_result.has_converged_particle && is_tp_ok && is_nvtl_ok;
+
+  diagnostics_ndt_align_->add_key_value(
+    "is_initial_pose_converged", align_result.has_converged_particle);
+  diagnostics_ndt_align_->add_key_value("is_tp_score_ok", is_tp_ok);
+  diagnostics_ndt_align_->add_key_value("is_nvtl_score_ok", is_nvtl_ok);
+  diagnostics_ndt_align_->add_key_value("align_exe_time_ms", align_result.execution_time_ms);
+
   if (!res->reliable) {
     RCLCPP_WARN_STREAM(
-      this->get_logger(), "Initial Pose Estimation is Unstable. Score is " << score);
+      this->get_logger(),
+      "Initial Pose Estimation is Unstable. "
+        << "TP=" << align_result.transform_probability << " (threshold="
+        << param_.initial_pose_estimation.score_threshold_transform_probability << "), "
+        << "NVTL=" << align_result.nearest_voxel_transformation_likelihood << " (threshold="
+        << param_.initial_pose_estimation.score_threshold_nearest_voxel_transformation_likelihood
+        << "), "
+        << "iteration=" << align_result.iteration_num
+        << " (max=" << ndt_ptr_->getMaximumIterations() << "), "
+        << "has_converged_particle=" << std::boolalpha << align_result.has_converged_particle
+        << ", exe_time_ms=" << align_result.execution_time_ms);
+  } else {
+    RCLCPP_INFO_STREAM(
+      this->get_logger(),
+      "Initial Pose Estimation succeeded. "
+        << "TP=" << align_result.transform_probability
+        << ", NVTL=" << align_result.nearest_voxel_transformation_likelihood
+        << ", iteration=" << align_result.iteration_num
+        << ", exe_time_ms=" << align_result.execution_time_ms);
   }
   res->success = true;
-  res->pose_with_covariance = pose_with_covariance;
+  res->pose_with_covariance = align_result.pose_with_covariance;
   res->pose_with_covariance.pose.covariance = req->pose_with_covariance.pose.covariance;
 }
 
-std::tuple<geometry_msgs::msg::PoseWithCovarianceStamped, double> NDTScanMatcher::align_pose(
+NDTScanMatcher::InitialPoseEstimationResult NDTScanMatcher::align_pose(
   const geometry_msgs::msg::PoseWithCovarianceStamped & initial_pose_with_cov)
 {
+  const auto exe_start_time = std::chrono::system_clock::now();
+
   autoware::localization_util::output_pose_with_cov_to_log(
     get_logger(), "align_pose_input", initial_pose_with_cov);
 
@@ -1107,12 +1142,14 @@ std::tuple<geometry_msgs::msg::PoseWithCovarianceStamped, double> NDTScanMatcher
     param_.initial_pose_estimation.n_startup_trials, sample_mean, sample_stddev);
 
   std::vector<Particle> particle_array;
+  particle_array.reserve(param_.initial_pose_estimation.particles_num);
   auto output_cloud = std::make_shared<pcl::PointCloud<PointSource>>();
 
   // publish the estimated poses in 20 times to see the progress and to avoid dropping data
   visualization_msgs::msg::MarkerArray marker_array;
   constexpr int64_t publish_num = 20;
-  const int64_t publish_interval = param_.initial_pose_estimation.particles_num / publish_num;
+  const int64_t publish_interval =
+    std::max<int64_t>(1, param_.initial_pose_estimation.particles_num / publish_num);
 
   for (int64_t i = 0; i < param_.initial_pose_estimation.particles_num; i++) {
     const TreeStructuredParzenEstimator::Input input = tpe.get_next_input();
@@ -1132,10 +1169,11 @@ std::tuple<geometry_msgs::msg::PoseWithCovarianceStamped, double> NDTScanMatcher
     const Eigen::Matrix4f initial_pose_matrix = pose_to_matrix4f(initial_pose);
     ndt_ptr_->align(*output_cloud, initial_pose_matrix);
     const pclomp::NdtResult ndt_result = ndt_ptr_->getResult();
+    const bool converged = ndt_ptr_->hasConverged();
 
     Particle particle(
-      initial_pose, matrix4f_to_pose(ndt_result.pose),
-      ndt_result.nearest_voxel_transformation_likelihood, ndt_result.iteration_num);
+      initial_pose, matrix4f_to_pose(ndt_result.pose), ndt_result.transform_probability,
+      ndt_result.nearest_voxel_transformation_likelihood, ndt_result.iteration_num, converged);
     particle_array.push_back(particle);
     push_debug_markers(marker_array, get_clock()->now(), param_.frame.map_frame, particle, i);
     if (
@@ -1163,20 +1201,72 @@ std::tuple<geometry_msgs::msg::PoseWithCovarianceStamped, double> NDTScanMatcher
       initial_pose_with_cov.header.stamp, param_.frame.map_frame, sensor_points_in_map_ptr);
   }
 
-  auto best_particle_ptr = std::max_element(
-    std::begin(particle_array), std::end(particle_array),
-    [](const Particle & lhs, const Particle & rhs) { return lhs.score < rhs.score; });
+  const int max_iterations = ndt_ptr_->getMaximumIterations();
+  const Particle * best_particle_ptr = nullptr;
+  int64_t converged_particle_num = 0;
 
-  geometry_msgs::msg::PoseWithCovarianceStamped result_pose_with_cov_msg;
-  result_pose_with_cov_msg.header.stamp = initial_pose_with_cov.header.stamp;
-  result_pose_with_cov_msg.header.frame_id = param_.frame.map_frame;
-  result_pose_with_cov_msg.pose.pose = best_particle_ptr->result_pose;
+  for (const auto & particle : particle_array) {
+    const bool is_valid_converged =
+      particle.converged && (particle.iteration < max_iterations) &&
+      std::isfinite(particle.score) &&
+      std::isfinite(particle.nearest_voxel_transformation_likelihood);
+    if (is_valid_converged) {
+      converged_particle_num++;
+      if (best_particle_ptr == nullptr || particle.score > best_particle_ptr->score) {
+        best_particle_ptr = &particle;
+      }
+    }
+  }
+
+  const bool has_converged_particle = (best_particle_ptr != nullptr);
+  if (!has_converged_particle && !particle_array.empty()) {
+    for (const auto & particle : particle_array) {
+      if (
+        std::isfinite(particle.score) &&
+        (best_particle_ptr == nullptr || particle.score > best_particle_ptr->score)) {
+        best_particle_ptr = &particle;
+      }
+    }
+    if (best_particle_ptr == nullptr) {
+      best_particle_ptr = &particle_array.front();
+    }
+  }
+
+  const auto exe_end_time = std::chrono::system_clock::now();
+  const double exe_time_ms =
+    static_cast<double>(
+      std::chrono::duration_cast<std::chrono::microseconds>(exe_end_time - exe_start_time)
+        .count()) /
+    1000.0;
+
+  InitialPoseEstimationResult align_result;
+  align_result.pose_with_covariance.header.stamp = initial_pose_with_cov.header.stamp;
+  align_result.pose_with_covariance.header.frame_id = param_.frame.map_frame;
+  align_result.has_converged_particle = has_converged_particle;
+  align_result.execution_time_ms = exe_time_ms;
+
+  if (best_particle_ptr != nullptr) {
+    align_result.pose_with_covariance.pose.pose = best_particle_ptr->result_pose;
+    align_result.transform_probability = best_particle_ptr->score;
+    align_result.nearest_voxel_transformation_likelihood =
+      best_particle_ptr->nearest_voxel_transformation_likelihood;
+    align_result.iteration_num = best_particle_ptr->iteration;
+  } else {
+    align_result.pose_with_covariance.pose.pose = initial_pose_with_cov.pose.pose;
+  }
 
   autoware::localization_util::output_pose_with_cov_to_log(
-    get_logger(), "align_pose_output", result_pose_with_cov_msg);
-  diagnostics_ndt_align_->add_key_value("best_particle_score", best_particle_ptr->score);
+    get_logger(), "align_pose_output", align_result.pose_with_covariance);
+  diagnostics_ndt_align_->add_key_value("best_particle_score", align_result.transform_probability);
+  diagnostics_ndt_align_->add_key_value(
+    "best_particle_transform_probability", align_result.transform_probability);
+  diagnostics_ndt_align_->add_key_value(
+    "best_particle_nearest_voxel_transformation_likelihood",
+    align_result.nearest_voxel_transformation_likelihood);
+  diagnostics_ndt_align_->add_key_value("best_particle_iteration_num", align_result.iteration_num);
+  diagnostics_ndt_align_->add_key_value("converged_particle_num", converged_particle_num);
 
-  return std::make_tuple(result_pose_with_cov_msg, best_particle_ptr->score);
+  return align_result;
 }
 
 }  // namespace autoware::ndt_scan_matcher

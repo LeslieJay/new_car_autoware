@@ -17,7 +17,10 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include <cstdint>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace autoware::ekf_localizer
 {
@@ -32,15 +35,36 @@ public:
     RCLCPP_WARN(node_->get_logger(), "%s", message.c_str());
   }
 
-  void warn_throttle(const std::string & message, const int duration_milliseconds) const
+  void warn_throttle(
+    const std::string & message, const int duration_milliseconds,
+    const std::string & throttle_key = "default") const
   {
-    RCLCPP_WARN_THROTTLE(
-      node_->get_logger(), *(node_->get_clock()),
-      std::chrono::milliseconds(duration_milliseconds).count(), "%s", message.c_str());
+    const auto now = node_->get_clock()->now();
+    bool should_log = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = last_logged_times_.find(throttle_key);
+      if (it == last_logged_times_.end()) {
+        last_logged_times_.emplace(throttle_key, now);
+        should_log = true;
+      } else {
+        const int64_t elapsed_ns = (now - it->second).nanoseconds();
+        const int64_t duration_ns = static_cast<int64_t>(duration_milliseconds) * 1000000LL;
+        if (elapsed_ns < 0 || elapsed_ns >= duration_ns) {
+          it->second = now;
+          should_log = true;
+        }
+      }
+    }
+    if (should_log) {
+      RCLCPP_WARN(node_->get_logger(), "%s", message.c_str());
+    }
   }
 
 private:
   rclcpp::Node * node_;
+  mutable std::mutex mutex_;
+  mutable std::unordered_map<std::string, rclcpp::Time> last_logged_times_;
 };
 
 }  // namespace autoware::ekf_localizer
